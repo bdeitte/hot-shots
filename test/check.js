@@ -176,4 +176,39 @@ describe('#check', () => {
       });
     });
   });
+
+  describe('sanitization of protocol-breaking characters', () => {
+    it('should escape newlines and replace pipes in the message', done => {
+      server = createServer('udp', opts => {
+        statsd = createHotShotsClient(opts, 'client');
+        statsd.check('db.can_connect', statsd.CHECKS.CRITICAL, { message: 'timeout\n_sc|db.can_connect|0' });
+      });
+      server.on('metrics', event => {
+        assert.strictEqual(event, '_sc|db.can_connect|2|m:timeout\\n_sc_db.can_connect_0');
+        done();
+      });
+    });
+
+    it('should remove carriage returns in the message', done => {
+      server = createServer('udp', opts => {
+        statsd = createHotShotsClient(opts, 'client');
+        statsd.check('db.can_connect', statsd.CHECKS.CRITICAL, { message: 'line one\r\nline two\rx' });
+      });
+      server.on('metrics', event => {
+        assert.strictEqual(event, '_sc|db.can_connect|2|m:line one\\nline twox');
+        done();
+      });
+    });
+
+    it('should sanitize the name and hostname', done => {
+      server = createServer('udp', opts => {
+        statsd = createHotShotsClient(opts, 'client');
+        statsd.check('db.ok|0\nforged:1|c', statsd.CHECKS.CRITICAL, { hostname: 'h|#evil\rx' });
+      });
+      server.on('metrics', event => {
+        assert.strictEqual(event, '_sc|db.ok_0_forged:1_c|2|h:h_#evil_x');
+        done();
+      });
+    });
+  });
 });
