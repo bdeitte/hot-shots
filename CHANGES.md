@@ -1,7 +1,7 @@
 CHANGELOG
 =========
 
-* [@bdeitte](https://github.com/bdeitte) Sanitize metric values, event titles and options, and service check names, hostnames and messages, so text passed to them can no longer end the line and inject other metrics, events or service checks. Reported by [@Artur12555](https://github.com/Artur12555) in [GHSA-gvcp-22j3-2v7f](https://github.com/bdeitte/hot-shots/security/advisories/GHSA-gvcp-22j3-2v7f)
+* [@bdeitte](https://github.com/bdeitte) Sanitize metric values, event titles and options, and service check names, hostnames, statuses and messages, so text passed to them can no longer end the line and inject other metrics, events or service checks. String values for metric types other than `set` also have `:` replaced, so one call can't send several values to the Datadog Agent. Reported by [@Artur12555](https://github.com/Artur12555) in [GHSA-gvcp-22j3-2v7f](https://github.com/bdeitte/hot-shots/security/advisories/GHSA-gvcp-22j3-2v7f)
 
 ## 18.0.1 (2026-11-15)
 

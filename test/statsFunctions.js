@@ -517,7 +517,20 @@ describe('#statsFunctions', () => {
         statsd.gauge('test', '1\nforged:1|c');
       });
       server.on('metrics', metrics => {
-        assert.strictEqual(metrics, 'test:1_forged:1_c|g');
+        assert.strictEqual(metrics, 'test:1_forged_1_c|g');
+        done();
+      });
+    });
+
+    it('should replace colons in string values passed to numeric metric types', done => {
+      // The Datadog Agent reads a : in a value that is not a set as a separator
+      // between several values, so one call could send many samples.
+      server = createServer('udp', opts => {
+        statsd = createHotShotsClient(opts, 'client');
+        statsd.histogram('test', '1:1:1');
+      });
+      server.on('metrics', metrics => {
+        assert.strictEqual(metrics, 'test:1_1_1|h');
         done();
       });
     });

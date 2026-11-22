@@ -593,13 +593,14 @@ To prevent malformed packets, hot-shots automatically replaces protocol-breaking
 * Metric names: `:`, `|`, `\n`, `\r`
 * Tag keys: `:`, `|`, `,`, `\n`, `\r`, plus `@` and `#` for StatsD/Datadog
 * Tag values: `|`, `,`, `\n`, `\r`, plus `@` and `#` for StatsD/Datadog
-* Metric values that are not numbers, such as `set` values: `|`, `\n`, `\r`
-* Service check names and hostnames, and the event `hostname`, `aggregation_key`, `priority`, `source_type_name` and `alert_type` options: `|`, `\n`, `\r`
+* `set` values that are not numbers: `|`, `\n`, `\r`
+* Values of other metric types that are not numbers: `:`, `|`, `\n`, `\r`
+* Service check names, hostnames and statuses, and the event `hostname`, `aggregation_key`, `priority`, `source_type_name` and `alert_type` options: `|`, `\n`, `\r`
 * Service check messages: `|`
 
-Colons are allowed in tag values (e.g., `url:https://example.com:8080`) and in metric values (e.g., an IPv6 address sent as a `set` value).
+Colons are allowed in tag values (e.g., `url:https://example.com:8080`) and in `set` values (e.g., an IPv6 address).
 
-Event titles, event text and service check messages keep their line breaks: newlines are sent as the two characters `\n`, and carriage returns are removed.
+In event titles, event text and service check messages, newlines are sent as the two characters `\n` and carriage returns are removed. The Datadog Agent turns `\n` back into a line break in event titles and text, but not in service check messages.
 
 ## Debugging
 

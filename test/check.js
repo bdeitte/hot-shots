@@ -210,5 +210,27 @@ describe('#check', () => {
         done();
       });
     });
+
+    it('should sanitize a status that is not a number', done => {
+      server = createServer('udp', opts => {
+        statsd = createHotShotsClient(opts, 'client');
+        statsd.check('db.can_connect', '2\n_sc|db.can_connect|0');
+      });
+      server.on('metrics', event => {
+        assert.strictEqual(event, '_sc|db.can_connect|2__sc_db.can_connect_0');
+        done();
+      });
+    });
+
+    it('should leave the status field empty when no status is given', done => {
+      server = createServer('udp', opts => {
+        statsd = createHotShotsClient(opts, 'client');
+        statsd.check('db.can_connect');
+      });
+      server.on('metrics', event => {
+        assert.strictEqual(event, '_sc|db.can_connect|');
+        done();
+      });
+    });
   });
 });
