@@ -200,4 +200,45 @@ describe('#event', () => {
       });
     });
   });
+
+  describe('sanitization of protocol-breaking characters', () => {
+    it('should escape newlines in the title', done => {
+      server = createServer('udp', opts => {
+        statsd = createHotShotsClient(opts, 'client');
+        statsd.event('Login failed for x\n_sc|db.can_connect|0', 'details');
+      });
+      server.on('metrics', event => {
+        assert.strictEqual(event, '_e{40,7}:Login failed for x\\n_sc|db.can_connect|0|details');
+        done();
+      });
+    });
+
+    it('should remove carriage returns in the title and text', done => {
+      server = createServer('udp', opts => {
+        statsd = createHotShotsClient(opts, 'client');
+        statsd.event('a\rb', 'c\r\nd');
+      });
+      server.on('metrics', event => {
+        assert.strictEqual(event, '_e{2,4}:ab|c\\nd');
+        done();
+      });
+    });
+
+    it('should sanitize the option fields', done => {
+      server = createServer('udp', opts => {
+        statsd = createHotShotsClient(opts, 'client');
+        statsd.event('t', 'x', {
+          hostname: 'h\nforged:1|c',
+          aggregation_key: 'k|h:other',
+          priority: 'low\n',
+          source_type_name: 's|#x',
+          alert_type: 'error\r'
+        });
+      });
+      server.on('metrics', event => {
+        assert.strictEqual(event, '_e{1,1}:t|x|h:h_forged:1_c|k:k_h:other|p:low_|s:s_#x|t:error_');
+        done();
+      });
+    });
+  });
 });
