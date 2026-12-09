@@ -96,6 +96,37 @@ describe('#transportDefaultErrorListener', () => {
     });
   });
 
+  it('does not throw from a send after close() on a stream client with no errorHandler', done => {
+    server = createServer('stream', opts => {
+      // Closed by this test, so afterEach has no client to close.
+      const client = createHotShotsClient(opts, 'client');
+      client.close(() => {
+        const originalConsoleError = console.error;
+        const logged = [];
+        console.error = msg => logged.push(String(msg));
+        let thrown = null;
+        try {
+          // close() removed the default error listener from the stream.
+          client.increment('after.close');
+        } catch (err) {
+          thrown = err;
+        }
+        // The failure is reported on a later tick.
+        setTimeout(() => {
+          console.error = originalConsoleError;
+          try {
+            assert.strictEqual(thrown, null, `the send should not throw, threw ${thrown && thrown.message}`);
+            const lines = logged.filter(msg => msg.includes('Stream is destroyed'));
+            assert.strictEqual(lines.length, 1, `the failure should be logged once, saw ${JSON.stringify(logged)}`);
+            done();
+          } catch (assertErr) {
+            done(assertErr);
+          }
+        }, 20);
+      });
+    });
+  });
+
   it('cleans up _close listeners and restores the default error listener when destroy throws synchronously', done => {
     server = createServer('stream', opts => {
       const callerStream = opts.stream;

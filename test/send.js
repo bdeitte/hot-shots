@@ -198,6 +198,36 @@ describe('#send', () => {
       });
     });
 
+    it('should call a send callback once when it throws on a failed send', done => {
+      server = createServer('stream', opts => {
+        const client = new StatsD(opts);
+        client.close(() => {
+          // The stream is destroyed now, so the send fails.
+          let calls = 0;
+          const logged = [];
+          const originalConsoleError = console.error;
+          console.error = msg => logged.push(String(msg));
+          client.increment('after.close', () => {
+            calls++;
+            throw new Error('callback threw');
+          });
+          // The failure is called back on a later tick, where a callback that
+          // throws is contained and logged.
+          setTimeout(() => {
+            console.error = originalConsoleError;
+            try {
+              assert.strictEqual(calls, 1, `the callback should run once, ran ${calls} times`);
+              assert.ok(logged.some(msg => msg.includes('callback threw')),
+                `the callback's throw should be logged, saw ${JSON.stringify(logged)}`);
+              done();
+            } catch (assertErr) {
+              done(assertErr);
+            }
+          }, 20);
+        });
+      });
+    });
+
     it('should track messagesInFlight', done => {
       server = createServer('udp', opts => {
         statsd = new StatsD(opts);

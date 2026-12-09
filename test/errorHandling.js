@@ -1230,6 +1230,106 @@ describe('#errorHandling', () => {
             });
           });
 
+          it('should re-create the socket on a connection error when the protocol is given in uppercase', (done) => {
+            server = createServer('tcp', opts => {
+              statsd = createHotShotsClient(Object.assign(opts, {
+                protocol: 'TCP',
+                // eslint-disable-next-line no-empty-function
+                errorHandler() {}
+              }), 'client');
+              setTimeout(() => {
+                const initialSocket = statsd.socket;
+                // Old enough to clear the graceful-restart rate limit.
+                initialSocket.createdAt = Date.now() - 60000;
+                initialSocket.emit('error', internalError(badTCPConnectionCode(), 'bad connection'));
+                const replaced = statsd.socket !== initialSocket;
+                statsd.close(() => {
+                  statsd = null;
+                  try {
+                    assert.ok(replaced, 'the socket should have been replaced');
+                    done();
+                  } catch (assertErr) {
+                    done(assertErr);
+                  }
+                });
+              }, 5);
+            });
+          });
+
+          it('should send a child\'s metrics on the socket its parent replaced', (done) => {
+            server = createServer('tcp', opts => {
+              statsd = createHotShotsClient(Object.assign(opts, {
+                protocol: 'tcp',
+                // eslint-disable-next-line no-empty-function
+                errorHandler() {}
+              }), 'client');
+              // Created before the replacement, on the socket that gets closed.
+              const child = statsd.childClient({ prefix: 'child.' });
+              setTimeout(() => {
+                const initialSocket = statsd.socket;
+                // Old enough to clear the graceful-restart rate limit.
+                initialSocket.createdAt = Date.now() - 60000;
+                // The parent replaces its socket and closes this one.
+                initialSocket.emit('error', internalError(badTCPConnectionCode(), 'bad connection'));
+                child.increment('after.replacement', sendErr => {
+                  statsd.close(() => {
+                    statsd = null;
+                    try {
+                      assert.ifError(sendErr);
+                      done();
+                    } catch (assertErr) {
+                      done(assertErr);
+                    }
+                  });
+                });
+              }, 5);
+            });
+          });
+
+          it('should replace a socket whose connection failed inside the rate limit once a send finds it destroyed', (done) => {
+            // A port with nothing listening yet, so the first connect is refused.
+            const probe = net.createServer();
+            probe.listen(0, '127.0.0.1', () => {
+              const port = probe.address().port;
+              probe.close(() => {
+                statsd = createHotShotsClient({
+                  protocol: 'tcp',
+                  host: '127.0.0.1',
+                  port,
+                  // Long enough that the refusal always lands inside it.
+                  tcpGracefulRestartRateLimit: 60000,
+                  // eslint-disable-next-line no-empty-function
+                  errorHandler() {}
+                }, 'client');
+                const refusedSocket = statsd.socket;
+                // Inside the rate limit, so the refusal leaves this socket
+                // destroyed rather than replacing it.
+                refusedSocket.on('error', () => {
+                  setImmediate(() => {
+                    refusedSocket.createdAt = Date.now() - 120000;
+                    server = net.createServer(sock => sock.resume());
+                    server.listen(port, '127.0.0.1', () => {
+                      statsd.increment('finds.destroyed', firstErr => {
+                        statsd.increment('after.replacement', secondErr => {
+                          statsd.close(() => {
+                            statsd = null;
+                            try {
+                              assert.ok(firstErr, 'the send on the destroyed socket should fail');
+                              assert.ifError(secondErr);
+                              done();
+                            } catch (assertErr) {
+                              done(assertErr);
+                            }
+                          });
+                        });
+                      });
+                    });
+                  });
+                });
+              });
+            });
+          });
+
           it('should re-create the socket on error for type tcp with the configurable limit', (done) => {
             const code = badTCPConnectionCode();
             const limit = 4000;

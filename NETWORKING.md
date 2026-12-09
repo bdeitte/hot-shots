@@ -221,12 +221,23 @@ At most one replacement per second. If the new transport cannot be created, the 
 is left in place with its errorHandler listener, and the error is reported. Setting
 tcpGracefulErrorHandling or udsGracefulErrorHandling to false turns off both paths below.
 
+tcpErrors() includes ERR_SOCKET_DESTROYED, the tcp transport's own code for a send on a
+destroyed socket. A connection error inside the rate limit leaves the socket destroyed
+without replacing it, and the first send past the limit then replaces it. Client._close
+marks the socket it closes with closeRequested, and protocolErrorHandler never replaces a
+marked socket. Neither a connection error while close() waits nor a send after it opens a
+socket that outlives the close.
+
 Two paths reach protocolErrorHandler, and they differ on child clients:
 
 | Path | Runs for children? |
 |---|---|
 | The socket's own 'error' listener, installed by maybeAddProtocolErrorHandler | Only on a socket the child created itself, such as a replacement. A child never installs one on its parent's shared socket |
 | The send callback in sendMessage, for any tcp/uds client with a callback or an errorHandler | Yes. A child still on its parent's socket moves only itself to the new socket and leaves the old one open, since the parent and any siblings still send on it. The old socket's owner replaces it when its own sends fail |
+
+A child still on its parent's socket reads the parent's current socket through the socket
+getter, rather than a copy taken at creation. When the parent replaces its socket and
+closes the old one, the child moves to the new one with it.
 
 Separately, a missing this.socket is recreated inline by sendMessage, again for tcp and
 uds only.
@@ -284,7 +295,9 @@ client does hold the process open.
 and pending-write guard. The differences are all about ownership. The stream belongs to the
 application, which gives it three properties no other transport has:
 
-- The default 'error' listener is removable, and is re-attached if destroy() throws.
+- The default 'error' listener is removable, and is re-attached if destroy() throws. Once
+  close() has removed it, the transport's emit drops an 'error' that no listener is left to
+  receive, so sendMessage's re-emit of a send failure after close() does not throw.
 - Client._close completes an already-destroyed stream itself. It does not re-emit
   'close' into the application's own listeners.
 - unref() throws.

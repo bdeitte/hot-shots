@@ -1,4 +1,6 @@
 const assert = require('assert');
+const dns = require('dns');
+const dnsCounter = require('./helpers/dnsCounter');
 const helpers = require('./helpers/helpers.js');
 
 const StatsD = require('../lib/statsd');
@@ -318,6 +320,101 @@ describe('#childClient', () => {
         });
         child.dnsError = err;
         child.send('test');
+      });
+    });
+  });
+
+  // A child builds a socket of its own when its parent has none, as after the
+  // parent's transport creation failed. It must build it the way the parent's
+  // was built.
+  describe('a child that builds its own socket', () => {
+    let counter;
+
+    afterEach(() => {
+      if (counter) {
+        counter.restore();
+        counter = null;
+      }
+    });
+
+    it('should write to the parent\'s stream', done => {
+      server = createServer('stream', opts => {
+        statsd = new StatsD(opts);
+        // Dropped without closing, since closing would destroy the stream.
+        statsd.socket = null;
+        const child = statsd.childClient();
+        child.increment('from.child', sendErr => {
+          child.close(() => {
+            try {
+              assert.ifError(sendErr);
+              done();
+            } catch (assertErr) {
+              done(assertErr);
+            }
+          });
+        });
+      });
+    });
+
+    it('should resolve with the parent\'s udpSocketOptions', done => {
+      server = createServer('udp', opts => {
+        let lookups = 0;
+        statsd = new StatsD(Object.assign(opts, {
+          host: '127.0.0.1',
+          udpSocketOptions: {
+            lookup(hostname, options, callback) {
+              lookups++;
+              dns.lookup(hostname, options, callback);
+            }
+          }
+        }));
+        statsd.socket.close();
+        statsd.socket = null;
+        const child = statsd.childClient();
+        child.increment('from.child', () => {
+          child.close(() => {
+            try {
+              assert.ok(lookups > 0, 'the child\'s socket should use the parent\'s lookup');
+              done();
+            } catch (assertErr) {
+              done(assertErr);
+            }
+          });
+        });
+      });
+    });
+
+    it('should cache lookups with the parent\'s cacheDns and cacheDnsTtl', done => {
+      server = createServer('udp', opts => {
+        statsd = new StatsD(Object.assign(opts, {
+          host: 'localhost',
+          cacheDns: true,
+          cacheDnsTtl: 50
+        }));
+        statsd.socket.close();
+        statsd.socket = null;
+        const child = statsd.childClient();
+        counter = dnsCounter.startCounting();
+        // Two sends inside the TTL share one lookup, and one after it looks up
+        // again. Without cacheDns every send looks up, and with the default
+        // TTL the third send would still use the cached address.
+        child.increment('first', () => {
+          child.increment('cached', () => {
+            setTimeout(() => {
+              child.increment('expired', () => {
+                const lookups = counter.count;
+                child.close(() => {
+                  try {
+                    assert.strictEqual(lookups, 2, `expected 2 lookups, saw ${counter.hostnames}`);
+                    done();
+                  } catch (assertErr) {
+                    done(assertErr);
+                  }
+                });
+              });
+            }, 80);
+          });
+        });
       });
     });
   });

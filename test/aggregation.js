@@ -49,6 +49,15 @@ describe('#aggregation', () => {
     assert.deepStrictEqual(statsd.mockBuffer.sort(), ['agg.set:a|s', 'agg.set:b|s']);
   });
 
+  it('should sanitize set values before aggregating them', () => {
+    statsd = createHotShotsClient({ mock: true, aggregation: true }, 'client');
+    statsd.set('agg.set', 'a|b');
+    statsd.set('agg.set', 'a_b');
+    statsd.set('agg.set', 'c\nforged:1|c');
+    statsd.flush();
+    assert.deepStrictEqual(statsd.mockBuffer.sort(), ['agg.set:a_b|s', 'agg.set:c_forged:1_c|s']);
+  });
+
   it('should keep different tags in different contexts', () => {
     statsd = createHotShotsClient({ mock: true, aggregation: true }, 'client');
     statsd.increment('agg.count', 1, ['route:a']);
