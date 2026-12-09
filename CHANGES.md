@@ -12,6 +12,7 @@ CHANGELOG
 * [@bdeitte](https://github.com/bdeitte) Fix a failed `tcp`/`uds` socket replacement leaving the old socket without its `errorHandler`, and a child client that replaces its socket closing the socket its parent still uses. A child's own socket is now replaced again on a later connection error, like a root client's, and a `uds` child reconnects to its parent's `path` instead of the default one. `close()` also removes its listeners from the socket it closed when a replacement is swapped in while it waits
 * [@bdeitte](https://github.com/bdeitte) Fix send and close errors being logged twice after a `tcp`/`uds` socket replacement on a client with no `errorHandler`
 * [@bdeitte](https://github.com/bdeitte) Bound the final buffered flush in `close()` and the wait in `flush(callback)` at 5 seconds. A `tcp` client whose connection never completes previously hung `close()` forever. Past the bound, `flush` calls back with a `HOTSHOTS_FLUSH_TIMEOUT` error, and `close()` reports it and still closes the socket. The wait holds the process open until it ends. A flush that fails after the bound is still reported to `errorHandler` or the console
+* [@bdeitte](https://github.com/bdeitte) Fix a `tcp` or `uds` client given its `protocol` in uppercase, such as `'TCP'`, never replacing its socket after a socket `error` event
 
 ## 18.0.2 (2026-11-29)
 

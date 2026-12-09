@@ -1144,6 +1144,32 @@ describe('#errorHandling', () => {
             });
           });
 
+          it('should re-create the socket on a connection error when the protocol is given in uppercase', (done) => {
+            server = createServer('tcp', opts => {
+              statsd = createHotShotsClient(Object.assign(opts, {
+                protocol: 'TCP',
+                // eslint-disable-next-line no-empty-function
+                errorHandler() {}
+              }), 'client');
+              setTimeout(() => {
+                const initialSocket = statsd.socket;
+                // Old enough to clear the graceful-restart rate limit.
+                initialSocket.createdAt = Date.now() - 60000;
+                initialSocket.emit('error', internalError(badTCPConnectionCode(), 'bad connection'));
+                const replaced = statsd.socket !== initialSocket;
+                statsd.close(() => {
+                  statsd = null;
+                  try {
+                    assert.ok(replaced, 'the socket should have been replaced');
+                    done();
+                  } catch (assertErr) {
+                    done(assertErr);
+                  }
+                });
+              }, 5);
+            });
+          });
+
           it('should re-create the socket on error for type tcp with the configurable limit', (done) => {
             const code = badTCPConnectionCode();
             const limit = 4000;
