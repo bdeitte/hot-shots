@@ -180,6 +180,32 @@ describe('#send', () => {
       });
     });
 
+    it('should call a send callback once when it throws on a send that fails synchronously', done => {
+      server = createServer('stream', opts => {
+        const client = new StatsD(opts);
+        client.close(() => {
+          // The stream is destroyed now, so the send fails before it returns.
+          let calls = 0;
+          let thrown = null;
+          try {
+            client.increment('after.close', () => {
+              calls++;
+              throw new Error('callback threw');
+            });
+          } catch (err) {
+            thrown = err;
+          }
+          try {
+            assert.strictEqual(calls, 1, `the callback should run once, ran ${calls} times`);
+            assert.strictEqual(thrown && thrown.message, 'callback threw', 'the callback\'s own throw should reach the caller');
+            done();
+          } catch (assertErr) {
+            done(assertErr);
+          }
+        });
+      });
+    });
+
     it('should track messagesInFlight', done => {
       server = createServer('udp', opts => {
         statsd = new StatsD(opts);
