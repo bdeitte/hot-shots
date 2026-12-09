@@ -718,7 +718,7 @@ describe('#close', () => {
       });
     });
 
-    it('async close-time error reaches root errorHandler when that error replaces the socket mid-close', done => {
+    it('async close-time connection error reaches root errorHandler without replacing the socket mid-close', done => {
       let rootCalls = 0;
       server = createServer('tcp', opts => {
         setTimeout(() => {
@@ -728,30 +728,32 @@ describe('#close', () => {
             closingFlushInterval: 5,
           }), 'client');
           const closingSocket = statsd.socket;
-          // Old enough to clear the graceful-restart rate limit, so the error
-          // below has protocolErrorHandler swap in a replacement while close
-          // is still waiting on this socket.
+          // Old enough to clear the graceful-restart rate limit, so only the
+          // close in progress keeps the error below from opening a
+          // replacement that would outlive the close.
           closingSocket.createdAt = Date.now() - 60000;
           delaySocketClose(statsd, 100);
 
           // No close callback, so the close-time error must reach errorHandler.
           statsd.close();
 
+          let replaced = false;
           setTimeout(() => {
             const err = new Error('reset while closing');
             err.code = 'ECONNRESET';
             closingSocket.emit('error', err);
-            assert.notStrictEqual(statsd.socket, closingSocket, 'the error should have replaced the socket');
+            replaced = statsd.socket !== closingSocket;
           }, 30);
           setTimeout(() => {
             const calls = rootCalls;
-            // Close the replacement socket and the server before asserting, so
-            // a failure leaves nothing holding the process open.
+            // Closes a replacement, if one was opened, and the server before
+            // asserting, so a failure leaves nothing holding the process open.
             statsd.close(() => {
               server.close();
               server = null;
               statsd = null;
               try {
+                assert.strictEqual(replaced, false, 'a connection error during close must not open a new socket');
                 assert.strictEqual(calls, 1,
                   `root errorHandler should receive the close-time error; got ${calls}`);
                 done();
@@ -1067,6 +1069,49 @@ describe('#close', () => {
             }
           }, 20);
         }).catch(done);
+      });
+    });
+  });
+
+  describe('sends after close', () => {
+    it('tcp: do not open a new socket for a child on the closed socket or for the client', done => {
+      server = createServer('tcp', opts => {
+        statsd = createHotShotsClient(Object.assign(opts, {
+          protocol: 'tcp',
+          // eslint-disable-next-line no-empty-function
+          errorHandler() {}
+        }), 'client');
+        // Not closed itself, but on the socket its parent closes.
+        const child = statsd.childClient();
+        statsd.close(() => {
+          const closedSocket = statsd.socket;
+          // Old enough to clear the graceful-restart rate limit, so only the
+          // close keeps these sends from replacing the socket.
+          closedSocket.createdAt = Date.now() - 60000;
+          child.increment('from.child', () => {
+            statsd.increment('from.client', () => {
+              const childSocket = child.socket;
+              const clientSocket = statsd.socket;
+              statsd = null;
+              // Close anything opened above, and the server, before asserting.
+              new Set([childSocket, clientSocket]).forEach(socket => {
+                if (socket !== closedSocket) {
+                  socket.close();
+                }
+              });
+              server.close(() => {
+                server = null;
+                try {
+                  assert.strictEqual(childSocket, closedSocket, 'a send from the child must not open a socket');
+                  assert.strictEqual(clientSocket, closedSocket, 'a send from the closed client must not open a socket');
+                  done();
+                } catch (assertErr) {
+                  done(assertErr);
+                }
+              });
+            });
+          });
+        });
       });
     });
   });
