@@ -685,12 +685,13 @@ describe('#close', () => {
     });
 
     it('async close-time error reaches root errorHandler when no close callback (regression for stale on-socket flag)', done => {
-      // The construction-time _errorHandlerInitiallyOnSocket flag is true for a root client with
-      // an errorHandler at construction. But _close() removes the user's handler
-      // from the socket, so by the time handleSocketErr fires it must NOT use the
-      // stale flag — the local errorHandlerOnSocketDuringClose tracks the runtime
-      // state. Pre-fix: root errorHandler was suppressed and the close-time error
-      // dropped entirely.
+      // A root client built with an errorHandler has its errorListener on the
+      // socket. _close() detaches that listener before it waits, so the emit
+      // below does not reach errorHandler through the socket. handleSocketErr
+      // must see that through isErrorHandlerOnSocket, which reads
+      // _errorListenerSocket when the error arrives, and call errorHandler
+      // itself. Pre-fix: root errorHandler was suppressed and the close-time
+      // error dropped entirely.
       let rootCalls = 0;
       server = createServer('udp', opts => {
         statsd = createHotShotsClient(Object.assign(opts, {
@@ -777,9 +778,10 @@ describe('#close', () => {
           errorHandler: () => { intermediateCalls++; },
         });
 
-        // Grandchild inherits intermediate's overridden handler. The handler is NOT
-        // on the shared socket (only root's is), so the propagation must result in
-        // grandchild._errorHandlerInitiallyOnSocket === false; handleSocketErr must call it
+        // Grandchild inherits intermediate's overridden handler. Only root's
+        // errorListener is on the shared socket (root's _errorListenerSocket), and
+        // root's handler is a different function, so isErrorHandlerOnSocket is
+        // false for the grandchild and handleSocketErr must call the handler
         // explicitly on async errors.
         const grandchild = intermediate.childClient();
         delaySocketClose(statsd, 100);
