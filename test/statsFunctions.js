@@ -466,6 +466,74 @@ describe('#statsFunctions', () => {
         done();
       });
     });
+
+    it('should sanitize newlines and pipes in set values', done => {
+      server = createServer('udp', opts => {
+        statsd = createHotShotsClient(opts, 'client');
+        statsd.set('test', 'user|s\nforged.metric:1|c\nother');
+      });
+      server.on('metrics', metrics => {
+        assert.strictEqual(metrics, 'test:user_s_forged.metric:1_c_other|s');
+        done();
+      });
+    });
+
+    it('should sanitize carriage returns in set values', done => {
+      server = createServer('udp', opts => {
+        statsd = createHotShotsClient(opts, 'client');
+        statsd.set('test', 'u1\rforged:1|c');
+      });
+      server.on('metrics', metrics => {
+        assert.strictEqual(metrics, 'test:u1_forged:1_c|s');
+        done();
+      });
+    });
+
+    it('should keep colons in set values', done => {
+      server = createServer('udp', opts => {
+        statsd = createHotShotsClient(opts, 'client');
+        statsd.set('test', '2001:db8::1');
+      });
+      server.on('metrics', metrics => {
+        assert.strictEqual(metrics, 'test:2001:db8::1|s');
+        done();
+      });
+    });
+
+    it('should sanitize set values that are not strings', done => {
+      server = createServer('udp', opts => {
+        statsd = createHotShotsClient(opts, 'client');
+        statsd.set('test', ['a\nforged:1|c']);
+      });
+      server.on('metrics', metrics => {
+        assert.strictEqual(metrics, 'test:a_forged:1_c|s');
+        done();
+      });
+    });
+
+    it('should sanitize string values passed to numeric metric types', done => {
+      server = createServer('udp', opts => {
+        statsd = createHotShotsClient(opts, 'client');
+        statsd.gauge('test', '1\nforged:1|c');
+      });
+      server.on('metrics', metrics => {
+        assert.strictEqual(metrics, 'test:1_forged_1_c|g');
+        done();
+      });
+    });
+
+    it('should replace colons in string values passed to numeric metric types', done => {
+      // The Datadog Agent reads a : in a value that is not a set as a separator
+      // between several values, so one call could send many samples.
+      server = createServer('udp', opts => {
+        statsd = createHotShotsClient(opts, 'client');
+        statsd.histogram('test', '1:1:1');
+      });
+      server.on('metrics', metrics => {
+        assert.strictEqual(metrics, 'test:1_1_1|h');
+        done();
+      });
+    });
   });
 
   describe('increment/decrement with tags and callback, no value (issue #139)', () => {

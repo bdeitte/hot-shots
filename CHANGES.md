@@ -13,6 +13,10 @@ CHANGELOG
 * [@bdeitte](https://github.com/bdeitte) Fix send and close errors being logged twice after a `tcp`/`uds` socket replacement on a client with no `errorHandler`
 * [@bdeitte](https://github.com/bdeitte) Bound the final buffered flush in `close()` and the wait in `flush(callback)` at 5 seconds. A `tcp` client whose connection never completes previously hung `close()` forever. Past the bound, `flush` calls back with a `HOTSHOTS_FLUSH_TIMEOUT` error, and `close()` reports it and still closes the socket. The wait holds the process open until it ends. A flush that fails after the bound is still reported to `errorHandler` or the console
 
+## 18.0.2 (2026-11-29)
+
+* [@bdeitte](https://github.com/bdeitte) Sanitize metric values, event titles and options, and service check names, hostnames, statuses and messages, so text passed to them can no longer end the line and inject other metrics, events or service checks. String values for metric types other than `set` also have `:` replaced, so one call can't send several values to the Datadog Agent. Reported by [@Artur12555](https://github.com/Artur12555) in [GHSA-gvcp-22j3-2v7f](https://github.com/bdeitte/hot-shots/security/advisories/GHSA-gvcp-22j3-2v7f)
+
 ## 18.0.1 (2026-11-15)
 
 * [@ralsina](https://github.com/ralsina) Track the buffered byte count on the shared buffer holder instead of per client, so the buffer shared between a client and its `childClient()`s can no longer exceed `maxBufferSize`.
