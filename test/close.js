@@ -1493,6 +1493,41 @@ describe('#close', () => {
         }, 500);
       });
 
+      it('stream: gives the close callback only the first error while close waits', done => {
+        const stream = createSlowDestroyStream();
+        const calls = [];
+        const consoleErrorStub = sinon.stub(console, 'error');
+        const client = createHotShotsClient({
+          protocol: 'stream',
+          stream: stream,
+          closingFlushInterval: 5,
+          errorHandler: () => {} // eslint-disable-line no-empty-function
+        }, 'client');
+
+        stream.destroy();
+        client.close(err => calls.push(err));
+        // After close attaches its listener, which takes a closingFlushInterval
+        // or two, and before the destroy fails at 300ms, so both errors arrive
+        // while close waits.
+        setTimeout(() => stream.emit('error', new Error('earlier stream error')), 100);
+
+        setTimeout(() => {
+          const logged = consoleErrorStub.getCalls().map(call => String(call.args[0]));
+          consoleErrorStub.restore();
+          try {
+            assert.deepStrictEqual(uncaught.map(err => err.message), []);
+            assert.strictEqual(calls.length, 1, `close callback must fire exactly once, fired ${calls.length} times`);
+            assert.ok(calls[0] && calls[0].message.includes('earlier stream error'),
+              `the close callback should get the first error, got ${calls[0] && calls[0].message}`);
+            assert.ok(logged.some(msg => msg.includes('late destroy failure')),
+              `the second error should be logged, saw ${JSON.stringify(logged)}`);
+            done();
+          } catch (assertErr) {
+            done(assertErr);
+          }
+        }, 500);
+      });
+
       /**
        * Builds a stream-like object with destroyed but no closed flag, as a
        * hand-written stream or one from an older stream library has. Nothing
@@ -1607,6 +1642,38 @@ describe('#close', () => {
               'the late destroy error must not escape as an uncaught exception');
             assert.ok(logged.some(msg => msg.includes('late destroy failure')),
               `the late destroy error should be logged, saw ${JSON.stringify(logged)}`);
+            done();
+          } catch (assertErr) {
+            done(assertErr);
+          }
+        }, 500);
+      });
+
+      it('stream: gives errorHandler every error after close on a stream without a closed flag', done => {
+        const stream = createStreamWithoutClosedFlag();
+        const seen = [];
+        const consoleErrorStub = sinon.stub(console, 'error');
+        const client = createHotShotsClient({
+          protocol: 'stream',
+          stream: stream,
+          errorHandler: err => seen.push(err.message)
+        }, 'client');
+
+        stream.destroy();
+        client.close(() => {
+          // The stream's own error, ahead of the one its destroy fails with.
+          stream.emit('error', new Error('earlier stream error'));
+        });
+
+        setTimeout(() => {
+          const logged = consoleErrorStub.getCalls().map(call => String(call.args[0]));
+          consoleErrorStub.restore();
+          try {
+            assert.deepStrictEqual(uncaught.map(err => err.message), []);
+            assert.ok(seen.some(msg => msg.includes('earlier stream error')),
+              `the earlier error should reach errorHandler, saw ${JSON.stringify(seen)}`);
+            assert.ok(seen.some(msg => msg.includes('late destroy failure')),
+              `the destroy error should reach errorHandler too, saw ${JSON.stringify(seen)}, logged ${JSON.stringify(logged)}`);
             done();
           } catch (assertErr) {
             done(assertErr);
