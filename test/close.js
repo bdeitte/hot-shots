@@ -1022,11 +1022,9 @@ describe('#close', () => {
       }
     });
 
-    it('reports the send error to errorHandler', done => {
+    it('reports a send error that arrives before the socket is closed', done => {
       server = createServer('udp', opts => {
         clock = sinon.useFakeTimers();
-        // The stuck send also trips close()'s force-close warning.
-        consoleErrorStub = sinon.stub(console, 'error');
         const reported = [];
         const client = createHotShotsClient(Object.assign(opts, {
           maxBufferSize: 1024,
@@ -1044,25 +1042,80 @@ describe('#close', () => {
         clock.tickAsync(constants.FLUSH_TIMEOUT).then(() => {
           assert.strictEqual(reported.length, 1, 'giving up on the final flush should be reported');
           assert.strictEqual(reported[0].code, constants.FLUSH_TIMEOUT_CODE);
+          assert.ok(sendCallback, 'the buffered payload should have been handed to the transport');
+          // While close() still waits on in-flight sends, before it closes
+          // the socket, so the failure is the send's own.
+          sendCallback(new Error('write failed'));
           return clock.tickAsync(5 * 12);
         }).then(() => {
           clock.restore();
           clock = null;
-          assert.ok(sendCallback, 'the buffered payload should have been handed to the transport');
-          sendCallback(new Error('write failed'));
           // dgram emits 'close' on a later tick of the real event loop.
           setTimeout(() => {
+            server.close();
+            server = null;
             try {
               assert.strictEqual(calls.length, 1, `close callback must fire once, fired ${calls.length} times`);
               assert.ok(!calls[0], `close should not fail, got ${calls[0] && calls[0].message}`);
               assert.strictEqual(reported.length, 2, `the late send error should also be reported, saw ${reported.length}`);
               assert.ok(reported[1].message.includes('write failed'),
                 `errorHandler should get the send error, got ${reported[1].message}`);
+              done();
+            } catch (assertErr) {
+              done(assertErr);
+            }
+          }, 20);
+        }).catch(done);
+      });
+    });
+
+    it('does not report a send error that closing the socket caused', done => {
+      server = createServer('udp', opts => {
+        clock = sinon.useFakeTimers();
+        // The stuck send also trips close()'s force-close warning.
+        consoleErrorStub = sinon.stub(console, 'error');
+        const reported = [];
+        const client = createHotShotsClient(Object.assign(opts, {
+          maxBufferSize: 1024,
+          bufferFlushInterval: 100000,
+          closingFlushInterval: 5,
+          errorHandler: err => reported.push(err)
+        }), 'client');
+        let sendCallback = null;
+        client.socket.send = (buf, callback) => { sendCallback = callback; };
+        // Closing fails the send still in flight, as destroying a tcp socket
+        // whose connect never completed fails its pending write.
+        const realClose = client.socket.close;
+        client.socket.close = () => {
+          realClose();
+          const closeErr = new Error('Socket closed before the connection was established');
+          closeErr.code = 'ERR_SOCKET_CLOSED_BEFORE_CONNECTION';
+          sendCallback(closeErr);
+        };
+        client.increment('buffered.metric');
+        const calls = [];
+        client.close(err => calls.push(err));
+
+        clock.tickAsync(constants.FLUSH_TIMEOUT).then(() => {
+          assert.strictEqual(reported.length, 1, 'giving up on the final flush should be reported');
+          assert.strictEqual(reported[0].code, constants.FLUSH_TIMEOUT_CODE);
+          return clock.tickAsync(5 * 12);
+        }).then(() => {
+          clock.restore();
+          clock = null;
+          // dgram emits 'close' on a later tick of the real event loop.
+          setTimeout(() => {
+            server.close();
+            server = null;
+            try {
+              assert.ok(sendCallback, 'the buffered payload should have been handed to the transport');
+              assert.strictEqual(calls.length, 1, `close callback must fire once, fired ${calls.length} times`);
+              assert.ok(!calls[0], `close should not fail, got ${calls[0] && calls[0].message}`);
+              assert.deepStrictEqual(reported.map(err => err.code), [constants.FLUSH_TIMEOUT_CODE],
+                'the dropped flush should be reported once, not again for the failure closing caused');
               // close() zeroed the counter when it stopped waiting, and the
               // late send callback must not take it below that.
               assert.strictEqual(client.messagesInFlight, 0, 'the late send callback must not drive messagesInFlight negative');
-              server.close();
-              server = null;
               done();
             } catch (assertErr) {
               done(assertErr);
