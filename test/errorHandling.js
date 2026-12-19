@@ -15,16 +15,17 @@ function internalError(code, msg) {
 }
 
 /**
- * Closes a child client only if it has left the shared socket for one of its
- * own, then calls back. Lets a test assert after the child's socket is closed
- * without closing the shared socket, which afterEach closes through the parent.
+ * Closes a child client only if it sends on a socket of its own rather than
+ * its parent's, then calls back. Lets a test assert after the child's socket
+ * is closed without closing the parent's socket, which afterEach closes
+ * through the parent. Closing that socket here as well would close it twice.
  * @param {Object} child - the child client
- * @param {Object} sharedSocket - the socket the child was created on
+ * @param {Object} parent - the client the child was created from
  * @param {Function} callback - called once the child's own socket is closed
  * @returns {void}
  */
-function closeOwnSocket(child, sharedSocket, callback) {
-  if (child.socket === sharedSocket) {
+function closeOwnSocket(child, parent, callback) {
+  if (child.socket === parent.socket) {
     callback();
   } else {
     child.close(() => callback());
@@ -573,101 +574,93 @@ describe('#errorHandling', () => {
     });
   });
 
-  it('should log errors on a child\'s replacement socket once the child clears errorHandler', done => {
+  it('should log errors on a child\'s own socket once the child clears errorHandler', done => {
     server = createServer('tcp', opts => {
       statsd = createHotShotsClient(Object.assign(opts, { protocol: 'tcp' }), 'client');
+      // A parent left without a socket, so the child builds one of its own.
+      statsd.socket.close();
+      statsd.socket = null;
       let childCalls = 0;
       const child = statsd.childClient({ errorHandler: () => { childCalls++; } });
-      setTimeout(() => {
-        const sharedSocket = statsd.socket;
-        sharedSocket.createdAt = Date.now() - 60000;
-        sharedSocket.send = (buf, callback) => setImmediate(() => callback({ code: 'ECONNRESET' }));
-        child.increment('replace.me', () => {
-          const childSocket = child.socket;
-          assert.notStrictEqual(childSocket, sharedSocket, 'the child should have replaced its socket');
-          childCalls = 0;
-          child.errorHandler = undefined;
-          const originalConsoleError = console.error;
-          const logged = [];
-          console.error = msg => logged.push(String(msg));
-          try {
-            childSocket.emit('error', new Error('after clearing'));
-          } finally {
-            console.error = originalConsoleError;
-          }
-          ignoreErrors = true;
-          child.close();
+      const childSocket = child.socket;
+      child.errorHandler = undefined;
+      const originalConsoleError = console.error;
+      const logged = [];
+      console.error = msg => logged.push(String(msg));
+      try {
+        childSocket.emit('error', new Error('after clearing'));
+      } finally {
+        console.error = originalConsoleError;
+      }
+      ignoreErrors = true;
+      child.close(() => {
+        try {
           assert.strictEqual(childCalls, 0, 'the cleared handler must not be called');
-          // The replacement socket has no other listener that reports, so the
-          // listener stays and logs, as a replaced socket always did.
+          // Neither the child nor its parent has a handler, and nothing else on
+          // the child's socket reports, so the listener stays and logs.
           const lines = logged.filter(msg => msg.includes('after clearing'));
           assert.strictEqual(lines.length, 1, `the error should be logged once, saw ${JSON.stringify(logged)}`);
           done();
-        });
-      }, 20);
+        } catch (assertErr) {
+          done(assertErr);
+        }
+      });
     });
   });
 
-  it('should reattach a child errorHandler to its replacement socket when the handler is restored', done => {
+  it('should reattach a child errorHandler to its own socket when the handler is restored', done => {
     server = createServer('tcp', opts => {
       statsd = createHotShotsClient(Object.assign(opts, { protocol: 'tcp' }), 'client');
+      statsd.socket.close();
+      statsd.socket = null;
       const child = statsd.childClient({});
-      setTimeout(() => {
-        const sharedSocket = statsd.socket;
-        sharedSocket.createdAt = Date.now() - 60000;
-        sharedSocket.send = (buf, callback) => setImmediate(() => callback({ code: 'ECONNRESET' }));
-        const originalConsoleError = console.error;
-        console.error = () => {}; // eslint-disable-line no-empty-function
-        child.increment('replace.me', () => {
-          console.error = originalConsoleError;
-          const childSocket = child.socket;
-          assert.notStrictEqual(childSocket, sharedSocket, 'the child should have replaced its socket');
-          const seen = [];
-          // Assigned only after the child owns its replacement socket.
-          child.errorHandler = err => seen.push(err.message);
-          childSocket.emit('error', new Error('late on child socket'));
-          // Clearing and restoring must reattach too.
-          child.errorHandler = undefined;
-          child.errorHandler = err => seen.push(err.message);
-          childSocket.emit('error', new Error('restored on child socket'));
-          ignoreErrors = true;
-          child.close();
+      const childSocket = child.socket;
+      const seen = [];
+      // Assigned only after the child built its own socket.
+      child.errorHandler = err => seen.push(err.message);
+      childSocket.emit('error', new Error('late on child socket'));
+      // Clearing and restoring must reattach too.
+      child.errorHandler = undefined;
+      child.errorHandler = err => seen.push(err.message);
+      childSocket.emit('error', new Error('restored on child socket'));
+      ignoreErrors = true;
+      child.close(() => {
+        try {
           assert.deepStrictEqual(seen, ['late on child socket', 'restored on child socket']);
           done();
-        });
-      }, 20);
+        } catch (assertErr) {
+          done(assertErr);
+        }
+      });
     });
   });
 
-  it('should replace a child\'s own socket again on a socket-level error', done => {
+  it('should replace a child\'s own socket on a socket-level error', done => {
     server = createServer('tcp', opts => {
       statsd = createHotShotsClient(Object.assign(opts, { protocol: 'tcp' }), 'client');
+      statsd.socket.close();
+      statsd.socket = null;
       const child = statsd.childClient({ errorHandler() {} }); // eslint-disable-line no-empty-function
-      setTimeout(() => {
-        const sharedSocket = statsd.socket;
-        sharedSocket.createdAt = Date.now() - 60000;
-        const realSend = sharedSocket.send;
-        sharedSocket.send = (buf, callback) => setImmediate(() => callback({ code: 'ECONNRESET' }));
-        child.increment('replace.me', () => {
-          sharedSocket.send = realSend;
-          const childSocket = child.socket;
-          assert.notStrictEqual(childSocket, sharedSocket, 'the child should have replaced its socket');
-          // An error the socket itself emits, not one from a send callback.
-          childSocket.createdAt = Date.now() - 60000;
-          childSocket.emit('error', internalError('ECONNRESET', 'reset on the child socket'));
-          ignoreErrors = true;
-          const replacedAgain = child.socket;
-          child.close(() => {
-            assert.notStrictEqual(replacedAgain, childSocket, 'the child\'s own socket should be replaced on its error');
-            assert.strictEqual(statsd.socket, sharedSocket, 'the parent should keep its socket');
-            done();
-          });
-        });
-      }, 20);
+      const childSocket = child.socket;
+      // Old enough to clear the graceful-restart rate limit.
+      childSocket.createdAt = Date.now() - 60000;
+      // An error the socket itself emits, not one from a send callback.
+      childSocket.emit('error', internalError('ECONNRESET', 'reset on the child socket'));
+      ignoreErrors = true;
+      const replaced = child.socket;
+      child.close(() => {
+        try {
+          assert.notStrictEqual(replaced, childSocket, 'the child\'s own socket should be replaced on its error');
+          assert.strictEqual(statsd.socket, null, 'the parent should be left without a socket');
+          done();
+        } catch (assertErr) {
+          done(assertErr);
+        }
+      });
     });
   });
 
-  it('should leave the shared socket open when a child replaces its own', done => {
+  it('should have the parent replace and close the shared socket when a child\'s send on it fails', done => {
     server = createServer('tcp', opts => {
       statsd = createHotShotsClient(Object.assign(opts, {
         protocol: 'tcp',
@@ -676,24 +669,27 @@ describe('#errorHandling', () => {
       // Inherits the parent's errorHandler, so its send failure is the one that
       // triggers a replacement.
       const child = statsd.childClient({});
+      const sibling = statsd.childClient({});
       setTimeout(() => {
         const sharedSocket = statsd.socket;
         sharedSocket.createdAt = Date.now() - 60000;
-        const realSend = sharedSocket.send;
         sharedSocket.send = (buf, callback) => setImmediate(() => callback({ code: 'ECONNRESET' }));
-        child.increment('replace.me');
-        setTimeout(() => {
-          sharedSocket.send = realSend;
+        child.increment('replace.me', () => {
           ignoreErrors = true;
-          const childSocket = child.socket;
-          const sharedClosed = sharedSocket.isSocketClosed();
-          child.close(() => {
-            assert.notStrictEqual(childSocket, sharedSocket, 'the child should have its own socket now');
-            assert.strictEqual(statsd.socket, sharedSocket, 'the parent should keep its socket');
-            assert.ok(!sharedClosed, 'the child must not close the socket its parent and siblings still send on');
-            done();
+          const parentReplaced = statsd.socket !== sharedSocket;
+          const childrenFollow = child.socket === statsd.socket && sibling.socket === statsd.socket;
+          statsd.close(() => {
+            statsd = null;
+            try {
+              assert.ok(parentReplaced, 'the parent should have replaced the shared socket');
+              assert.ok(childrenFollow, 'the child and its sibling should send on the parent\'s replacement');
+              assert.ok(sharedSocket.isSocketClosed(), 'the broken shared socket should be closed, not left open');
+              done();
+            } catch (assertErr) {
+              done(assertErr);
+            }
           });
-        }, 20);
+        });
       }, 20);
     });
   });
@@ -1244,6 +1240,94 @@ describe('#errorHandling', () => {
             });
           });
 
+          it('should open one connection, not one per child, when children with an errorHandler send on a destroyed shared socket', (done) => {
+            // A port with nothing listening yet, so the first connect is refused.
+            const probe = net.createServer();
+            probe.listen(0, '127.0.0.1', () => {
+              const port = probe.address().port;
+              probe.close(() => {
+                statsd = createHotShotsClient({
+                  protocol: 'tcp',
+                  host: '127.0.0.1',
+                  port,
+                  // Long enough that the refusal always lands inside it.
+                  tcpGracefulRestartRateLimit: 60000,
+                  // eslint-disable-next-line no-empty-function
+                  errorHandler() {}
+                }, 'client');
+                const refusedSocket = statsd.socket;
+                // Inside the rate limit, so the refusal leaves the shared socket
+                // destroyed rather than replacing it.
+                refusedSocket.on('error', () => {
+                  setImmediate(() => {
+                    refusedSocket.createdAt = Date.now() - 120000;
+                    const agentSockets = [];
+                    let received = '';
+                    let finished = false;
+                    server = net.createServer(sock => {
+                      if (finished) {
+                        sock.destroy();
+                        return;
+                      }
+                      agentSockets.push(sock);
+                      sock.on('data', chunk => {
+                        received += chunk.toString();
+                        if (!finished && received.includes('sentinel')) {
+                          finished = true;
+                          finish();
+                        }
+                      });
+                    });
+                    const children = [];
+                    /**
+                     * Checks the connections the agent saw once the root's
+                     * sentinel metric has arrived, after every child sent.
+                     * @returns {void}
+                     */
+                    function finish() {
+                      const connections = agentSockets.length;
+                      const childrenOnRootSocket = children.every(child => child.socket === statsd.socket);
+                      agentSockets.forEach(sock => sock.destroy());
+                      ignoreErrors = true;
+                      statsd.close(() => {
+                        statsd = null;
+                        try {
+                          assert.strictEqual(connections, 1, `the agent should see one connection, saw ${connections}`);
+                          assert.ok(childrenOnRootSocket, 'every child should send on the root\'s replacement socket');
+                          done();
+                        } catch (assertErr) {
+                          done(assertErr);
+                        }
+                      });
+                    }
+                    /**
+                     * Sends the sentinel from the root, again if a send fails,
+                     * so it arrives however the root's socket was left.
+                     * @returns {void}
+                     */
+                    function sendSentinel() {
+                      statsd.increment('sentinel', err => {
+                        if (err) {
+                          sendSentinel();
+                        }
+                      });
+                    }
+                    server.listen(port, '127.0.0.1', () => {
+                      // A child per request, as applications commonly make,
+                      // each sending once on the destroyed shared socket.
+                      for (let i = 0; i < 5; i++) {
+                        const child = statsd.childClient({ globalTags: { request: String(i) } });
+                        children.push(child);
+                        child.increment('per.request');
+                      }
+                      sendSentinel();
+                    });
+                  });
+                });
+              });
+            });
+          });
+
           it('should re-create the socket on error for type tcp with the configurable limit', (done) => {
             const code = badTCPConnectionCode();
             const limit = 4000;
@@ -1423,7 +1507,7 @@ describe('#errorHandling', () => {
                   // left holding the server open.
                   ignoreErrors = true;
                   const socketAfterSend = child.socket;
-                  closeOwnSocket(child, initialSocket, () => {
+                  closeOwnSocket(child, statsd, () => {
                     assert.strictEqual(socketAfterSend, initialSocket, 'the child\'s socket must not be replaced');
                     done();
                   });
@@ -1450,7 +1534,7 @@ describe('#errorHandling', () => {
                 child.increment('metric.name', () => {
                   ignoreErrors = true;
                   const socketAfterSend = child.socket;
-                  closeOwnSocket(child, initialSocket, () => {
+                  closeOwnSocket(child, statsd, () => {
                     assert.strictEqual(socketAfterSend, initialSocket, 'the child\'s socket must not be replaced yet');
                     done();
                   });
@@ -1750,7 +1834,7 @@ describe('#errorHandling', () => {
                 child.increment('metric.name', () => {
                   ignoreErrors = true;
                   const socketAfterSend = child.socket;
-                  closeOwnSocket(child, initialSocket, () => {
+                  closeOwnSocket(child, statsd, () => {
                     assert.strictEqual(socketAfterSend, initialSocket, 'the child\'s socket must not be replaced');
                     done();
                   });
@@ -1759,7 +1843,7 @@ describe('#errorHandling', () => {
             });
           });
 
-          it('should replace a child\'s socket with one on the parent\'s path', (done) => {
+          it('should have the parent replace the shared uds socket when a child\'s send on it fails', (done) => {
             const code = badUDSConnectionCode();
             server = createServer('uds_broken', opts => {
               statsd = createHotShotsClient(Object.assign(opts, {
@@ -1778,10 +1862,14 @@ describe('#errorHandling', () => {
                 initialSocket.send = (buf, callback) => setImmediate(() => callback(internalError(code, 'bad connection')));
                 child.increment('metric.name', () => {
                   ignoreErrors = true;
-                  const replaced = child.socket !== initialSocket;
-                  closeOwnSocket(child, initialSocket, () => {
-                    assert.ok(replaced, 'the child\'s socket should have been replaced');
-                    assert.strictEqual(child.path, statsd.path, 'the child should reconnect to the parent\'s path');
+                  const parentReplaced = statsd.socket !== initialSocket;
+                  const childFollows = child.socket === statsd.socket;
+                  closeOwnSocket(child, statsd, () => {
+                    assert.ok(parentReplaced, 'the parent should have replaced the shared socket');
+                    assert.ok(childFollows, 'the child should send on the parent\'s replacement');
+                    // What the child would build a socket of its own with, if
+                    // its parent had none.
+                    assert.strictEqual(child.path, statsd.path, 'the child should have the parent\'s path');
                     assert.deepStrictEqual(child.udsRetryOptions, { retries: 0 });
                     done();
                   });
