@@ -1492,6 +1492,148 @@ describe('#close', () => {
           }
         }, 500);
       });
+
+      /**
+       * Builds a stream-like object with destroyed but no closed flag, as a
+       * hand-written stream or one from an older stream library has. Nothing
+       * on it tells a finished destroy from a pending one.
+       * @param {Object} [options] - the destroy's behavior
+       * @param {boolean} [options.emitClose] - false leaves out the 'close' event
+       * @param {Error|null} [options.destroyError] - what the destroy fails with
+       * @param {number} [options.destroyDelay] - ms until the destroy finishes
+       * @returns {EventEmitter} the stream
+       */
+      const createStreamWithoutClosedFlag = (options = {}) => {
+        const emitClose = options.emitClose !== false;
+        const destroyError = options.destroyError === undefined ?
+          new Error('late destroy failure') :
+          options.destroyError;
+        const stream = new EventEmitter();
+        stream.destroyed = false;
+        stream._writableState = { emitClose: emitClose };
+        stream.write = (buf, callback) => {
+          callback();
+          return true;
+        };
+        stream.destroy = () => {
+          if (stream.destroyed) {
+            return;
+          }
+          stream.destroyed = true;
+          setTimeout(() => {
+            if (destroyError) {
+              stream.emit('error', destroyError);
+            }
+            if (emitClose) {
+              stream.emit('close');
+            }
+          }, options.destroyDelay === undefined ? 300 : options.destroyDelay);
+        };
+        return stream;
+      };
+
+      it('stream: routes a pending destroy\'s error on a stream without a closed flag', done => {
+        const stream = createStreamWithoutClosedFlag();
+        const seen = [];
+        const calls = [];
+        const client = createHotShotsClient({
+          protocol: 'stream',
+          stream: stream,
+          errorHandler: err => seen.push(err.message)
+        }, 'client');
+
+        stream.destroy();
+        client.close(err => calls.push(err));
+
+        setTimeout(() => {
+          try {
+            assert.deepStrictEqual(uncaught.map(err => err.message), [],
+              'the late destroy error must not escape as an uncaught exception');
+            // Nothing tells the close that the destroy is still pending, so it
+            // calls back without waiting on it.
+            assert.strictEqual(calls.length, 1, `close callback must fire exactly once, fired ${calls.length} times`);
+            assert.ok(!calls[0], `close should not fail, got ${calls[0] && calls[0].message}`);
+            assert.ok(seen.some(msg => msg.includes('late destroy failure')),
+              `the late destroy error should reach errorHandler, saw ${JSON.stringify(seen)}`);
+            done();
+          } catch (assertErr) {
+            done(assertErr);
+          }
+        }, 500);
+      });
+
+      it('stream: routes a destroy error on a stream without a closed flag built with emitClose: false', done => {
+        const stream = createStreamWithoutClosedFlag({ emitClose: false });
+        const seen = [];
+        const client = createHotShotsClient({
+          protocol: 'stream',
+          stream: stream,
+          errorHandler: err => seen.push(err.message)
+        }, 'client');
+
+        // close() starts the destroy itself here.
+        client.close();
+
+        setTimeout(() => {
+          try {
+            assert.deepStrictEqual(uncaught.map(err => err.message), [],
+              'the late destroy error must not escape as an uncaught exception');
+            assert.ok(seen.some(msg => msg.includes('late destroy failure')),
+              `the late destroy error should reach errorHandler, saw ${JSON.stringify(seen)}`);
+            done();
+          } catch (assertErr) {
+            done(assertErr);
+          }
+        }, 500);
+      });
+
+      it('stream: routes a pending destroy\'s error on a stream without a closed flag after a send error', done => {
+        const stream = createStreamWithoutClosedFlag();
+        const consoleErrorStub = sinon.stub(console, 'error');
+        const client = createHotShotsClient({ protocol: 'stream', stream: stream }, 'client');
+
+        stream.destroy();
+        client.close(() => {
+          // With no callback or errorHandler, the failed send is emitted on the
+          // stream as an 'error', ahead of the destroy's own.
+          client.increment('after.close');
+        });
+
+        setTimeout(() => {
+          const logged = consoleErrorStub.getCalls().map(call => String(call.args[0]));
+          consoleErrorStub.restore();
+          try {
+            assert.deepStrictEqual(uncaught.map(err => err.message), [],
+              'the late destroy error must not escape as an uncaught exception');
+            assert.ok(logged.some(msg => msg.includes('late destroy failure')),
+              `the late destroy error should be logged, saw ${JSON.stringify(logged)}`);
+            done();
+          } catch (assertErr) {
+            done(assertErr);
+          }
+        }, 500);
+      });
+
+      it('stream: completes close on a stream without a closed flag whose destroy already finished', done => {
+        const stream = createStreamWithoutClosedFlag({ destroyError: null, destroyDelay: 10 });
+        const calls = [];
+        const client = createHotShotsClient({ protocol: 'stream', stream: stream }, 'client');
+
+        stream.destroy();
+        stream.once('close', () => {
+          // No further 'close' will come, so waiting on one would hang.
+          client.close(err => calls.push(err));
+          setTimeout(() => {
+            try {
+              assert.strictEqual(calls.length, 1, `close callback must fire exactly once, fired ${calls.length} times`);
+              assert.ok(!calls[0], `close should not fail, got ${calls[0] && calls[0].message}`);
+              done();
+            } catch (assertErr) {
+              done(assertErr);
+            }
+          }, 100);
+        });
+      });
     });
   });
 
