@@ -26,6 +26,7 @@ hot-shots supports Node 20.x and higher. When using types.d.ts, hot-shots requir
 
 - [Example](#example)
 - [Usage](#usage)
+  - [Transport from environment variables](#transport-from-environment-variables)
   - [StatsD methods](#statsd-methods)
 - [Errors](#errors)
   - [Callback semantics](#callback-semantics)
@@ -107,7 +108,10 @@ Parameters (specified as one object passed into hot-shots):
   successful lookup resets the streak. A failed refresh is reported once per
   failure streak via `errorHandler`, or `console.error` if none is set.
   hot-shots pins lookups to the socket's address family, so a `udp4` client
-  never resolves a hostname to an IPv6 address it cannot send to.
+  never resolves a hostname to an IPv6 address it cannot send to. Without
+  `cacheDns`, a hostname `host` is looked up before every packet, and each lookup
+  registers as an async operation that APM tools report as a span. When `host` is
+  an IP address or is left unset, hot-shots performs no DNS lookups either way.
 * `cacheDnsTtl`: time-to-live of dns lookups in milliseconds, when `cacheDns` is enabled. `default: 60000`
 * `mock`:        Create a mock StatsD instance, using a mock transport that doesn't create real sockets.
   Stats are not sent to the server but can be read from mockBuffer for testing.  Note that
@@ -121,7 +125,23 @@ Parameters (specified as one object passed into hot-shots):
 
   In addition, tags from the `DD_TAGS` environment variable (or its legacy alias `DATADOG_TAGS`) are added to `globalTags`. For example `DD_TAGS=rack:1,team:core` adds `rack:1` and `team:core`. If the value contains no comma, whitespace is used as the separator instead, matching `dd-trace-js` and the Datadog Agent, so `DD_TAGS="env:staging service:my-service"` adds `env:staging` and `service:my-service`. These are applied before the `DD_ENV`/`DD_SERVICE`/`DD_VERSION` mapping above.
 * `maxBufferSize`: If larger than 0,  metrics will be buffered and only sent when the string length is greater than the size. `default: 0` for udp and tcp.  `default: 8192` for uds.
-* `maxPendingWriteBytes`: For `tcp` and `stream` clients, how many bytes may sit unflushed in the socket before further sends are refused. `default: 1048576` (1 MiB). See the note below on when the cap engages.
+* `maxPendingWriteBytes`: For `tcp` and `stream` clients, how many bytes may sit unflushed in the socket before further sends are refused. `default: 1048576` (1 MiB).
+
+  hot-shots refuses sends once more than `maxPendingWriteBytes` has been waiting
+  to flush across an event-loop turn without draining. Node otherwise queues
+  writes in memory without limit while a socket is connecting or its peer has
+  stopped reading. Refused sends fail with code `HOTSHOTS_WRITE_QUEUE_FULL` and,
+  with `includeDatadogTelemetry` enabled, count as `packets_dropped_queue`. A send
+  with no callback, on a client with no `errorHandler`, reports its failure to the
+  console. For a run of these refusals only the first is logged, and a count of
+  the rest is logged once sends succeed again.
+
+  A socket's pending bytes only fall when control returns to the event loop, so a
+  synchronous loop of metrics accumulates its whole burst before any of it is
+  flushed, however fast the agent is reading. Requiring a turn to pass is what
+  keeps such a burst from being refused. The consequence is that one synchronous
+  burst is bounded by the application rather than by the cap; sustained traffic
+  at a peer that has stopped reading is bounded by the cap as normal.
 * `bufferFlushInterval`: If buffering is in use, this is the time in ms to always flush any buffered metrics. `default: 1000`
 * `telegraf`:    Use Telegraf's StatsD line protocol, which is slightly different than the rest `default: false`
 * `sampleRate`:    Sends only a sample of data to StatsD for all StatsD methods.  Can be overridden at the method level. `default: 1`
@@ -130,35 +150,6 @@ Parameters (specified as one object passed into hot-shots):
 * `protocol`: Use `tcp` option for TCP protocol, or `uds` for the Unix Domain Socket protocol or `stream` for the raw stream. Defaults to `udp` otherwise.
 * `path`: Used only when the protocol is `uds`. Defaults to `/var/run/datadog/dsd.socket`.
 * `stream`: Reference to a stream instance. Used only when the protocol is `stream`. Destroying the stream yourself before calling `close()` is supported.
-
-For `tcp` and `stream` clients, hot-shots refuses sends once more than
-`maxPendingWriteBytes` has been waiting to flush across an event-loop turn
-without draining. Node otherwise queues writes in memory without limit while a
-socket is connecting or its peer has stopped reading. Refused sends fail with
-code `HOTSHOTS_WRITE_QUEUE_FULL` and, with `includeDatadogTelemetry` enabled,
-count as `packets_dropped_queue`. A send with no callback, on a client with no
-`errorHandler`, reports its failure to the console. For a run of these refusals
-only the first is logged, and a count of the rest is logged once sends succeed
-again.
-
-A socket's pending bytes only fall when control returns to the event loop, so a
-synchronous loop of metrics accumulates its whole burst before any of it is
-flushed, however fast the agent is reading. Requiring a turn to pass is what
-keeps such a burst from being refused. The consequence is that one synchronous
-burst is bounded by the application rather than by the cap; sustained traffic at
-a peer that has stopped reading is bounded by the cap as normal.
-
-For UDP clients, when `host` is an IP address or is left unset, hot-shots
-performs no DNS lookups regardless of `cacheDns`. With `cacheDns` and a
-hostname, packets go to the cached address without another lookup. Node otherwise routes every packet's destination through `dns.lookup`. That
-call is a no-op for an IP address, but it still registers as an async operation
-that APM tools report as a span.
-
-If no transport options (`host`, `port`, `protocol`, `path`, `stream`) are passed, the transport can be configured from environment variables for parity with the official DogStatsD clients (these are Datadog-agent variables and are ignored for `telegraf` clients):
-* `DD_DOGSTATSD_URL`: A transport URL. `udp://host[:port]` configures UDP (port defaults to 8125), while `unix:///path/to/socket` or `unixgram:///path/to/socket` configures a Unix Domain Socket. The `unixstream://` scheme is not supported.
-* `DD_DOGSTATSD_SOCKET`: A Unix Domain Socket path (used when `DD_DOGSTATSD_URL` is not set, or is set but invalid/unsupported).
-
-Precedence is: explicit transport options > `DD_DOGSTATSD_URL` > `DD_DOGSTATSD_SOCKET` > `DD_AGENT_HOST`/`DD_DOGSTATSD_PORT`.
 * `tcpGracefulErrorHandling`: Used only when the protocol is `tcp`. Boolean indicating whether to handle socket errors gracefully. Defaults to true.
 * `tcpGracefulRestartRateLimit`: Used only when the protocol is `tcp`. Time (ms) between re-creating the socket. Defaults to `1000`.
 * `udsGracefulErrorHandling`: Used only when the protocol is `uds`. Boolean indicating whether to handle socket errors gracefully. Defaults to true.
@@ -186,6 +177,14 @@ Precedence is: explicit transport options > `DD_DOGSTATSD_URL` > `DD_DOGSTATSD_S
 * `containerID`: Manually set the container ID (skips cgroup parsing). Only used in Datadog mode. `default: undefined`
 * `cardinality`: Client-wide default tag cardinality sent as `|card:` one of `none`, `low`, `orchestrator`, `high`. Falls back to the `DD_CARDINALITY` / `DATADOG_CARDINALITY` env var. Only used in Datadog mode. `default: undefined`
 * `aggregation`: Enable client-side aggregation of counts, gauges and sets before sending, reducing packet volume for hot metrics. Pass `true` to enable with defaults, or an object `{ flushInterval, maxContexts }` to configure the flush interval (ms, `default: 2000`) and the max distinct contexts held per flush window (`default: 5000`). `default: false`. See [Client-side aggregation](#client-side-aggregation) for details.
+
+### Transport from environment variables
+
+If no transport options (`host`, `port`, `protocol`, `path`, `stream`) are passed, the transport can be configured from environment variables for parity with the official DogStatsD clients (these are Datadog-agent variables and are ignored for `telegraf` clients):
+* `DD_DOGSTATSD_URL`: A transport URL. `udp://host[:port]` configures UDP (port defaults to 8125), while `unix:///path/to/socket` or `unixgram:///path/to/socket` configures a Unix Domain Socket. The `unixstream://` scheme is not supported.
+* `DD_DOGSTATSD_SOCKET`: A Unix Domain Socket path (used when `DD_DOGSTATSD_URL` is not set, or is set but invalid/unsupported).
+
+Precedence is: explicit transport options > `DD_DOGSTATSD_URL` > `DD_DOGSTATSD_SOCKET` > `DD_AGENT_HOST`/`DD_DOGSTATSD_PORT`.
 
 ### StatsD methods
 All StatsD methods other than `event`, `close`, and `check` have the same API:
@@ -442,7 +441,7 @@ Buffered mode (`maxBufferSize > 0`, the default for UDS):
 
 `close`'s callback receives an error as its first parameter on failure. On the success path it fires after the socket close completes.
 
-A failure of the final flush is handled one of two ways. The first covers a flush the client refused outright, or one `close()` stopped waiting on (code `HOTSHOTS_FLUSH_TIMEOUT`). [NETWORKING.md](https://github.com/bdeitte/hot-shots/blob/main/NETWORKING.md) lists these `HOTSHOTS_*` codes. The error goes to `errorHandler` or to the console, the socket is still closed, and your callback fires with no error. If a flush that `close()` stopped waiting on fails later, that failure is reported the same way. For any other flush error the callback fires early with that error and the socket close is skipped. Your code must not assume the socket has been closed when the callback receives an error. On a `stream` built with `emitClose: false`, `close()` waits up to 5 seconds for a destroy that is still pending. Past that your callback receives an error, or `errorHandler` or the console gets it when there is no callback.
+A failure of the final flush is handled one of two ways. The first covers a flush the client refused outright, or one `close()` stopped waiting on (code `HOTSHOTS_FLUSH_TIMEOUT`). [NETWORKING.md](https://github.com/bdeitte/hot-shots/blob/main/NETWORKING.md) lists these `HOTSHOTS_*` codes. The error goes to `errorHandler` or to the console, the socket is still closed, and your callback fires with no error. If a flush that `close()` stopped waiting on fails later, before `close()` closes the socket, that failure is reported the same way. A failure that closing the socket causes is not reported again. For any other flush error the callback fires early with that error and the socket close is skipped. Your code must not assume the socket has been closed when the callback receives an error. On a `stream` built with `emitClose: false`, `close()` waits up to 5 seconds for a destroy that is still pending. Past that your callback receives an error, or `errorHandler` or the console gets it when there is no callback. A destroyed `stream` with no `closed` flag cannot tell whether its destroy has finished, so your callback fires without waiting, and an error from that destroy goes to `errorHandler` or the console.
 
 ```javascript
 // Using errorHandler

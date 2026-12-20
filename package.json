@@ -1,7 +1,7 @@
 {
   "name": "hot-shots",
   "description": "Node.js client for StatsD, DogStatsD, and Telegraf",
-  "version": "18.0.2",
+  "version": "19.0.0",
   "author": "Steve Ivy",
   "main": "./index.js",
   "types": "./types.d.ts",
@@ -64,14 +64,23 @@
     "@types/node": "25.x",
     "eslint": "8.x",
     "mocha": "11.x",
-    "nyc": "15.x",
+    "nyc": "18.x",
     "sinon": "19.x",
     "typescript": "5.x"
   },
   "license": "MIT",
   "overrides": {
     "diff": "^8.0.3",
+    "flat-cache": {
+      "rimraf": "6.x"
+    },
+    "glob": "^15.0.9",
+    "mocha": {
+      "minimatch": "^11.0.8"
+    },
     "serialize-javascript": "7.x",
-    "uuid": "14.x"
+    "test-exclude": {
+      "minimatch": "^11.0.8"
+    }
   }
 }

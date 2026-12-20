@@ -1022,11 +1022,9 @@ describe('#close', () => {
       }
     });
 
-    it('reports the send error to errorHandler', done => {
+    it('reports a send error that arrives before the socket is closed', done => {
       server = createServer('udp', opts => {
         clock = sinon.useFakeTimers();
-        // The stuck send also trips close()'s force-close warning.
-        consoleErrorStub = sinon.stub(console, 'error');
         const reported = [];
         const client = createHotShotsClient(Object.assign(opts, {
           maxBufferSize: 1024,
@@ -1044,25 +1042,80 @@ describe('#close', () => {
         clock.tickAsync(constants.FLUSH_TIMEOUT).then(() => {
           assert.strictEqual(reported.length, 1, 'giving up on the final flush should be reported');
           assert.strictEqual(reported[0].code, constants.FLUSH_TIMEOUT_CODE);
+          assert.ok(sendCallback, 'the buffered payload should have been handed to the transport');
+          // While close() still waits on in-flight sends, before it closes
+          // the socket, so the failure is the send's own.
+          sendCallback(new Error('write failed'));
           return clock.tickAsync(5 * 12);
         }).then(() => {
           clock.restore();
           clock = null;
-          assert.ok(sendCallback, 'the buffered payload should have been handed to the transport');
-          sendCallback(new Error('write failed'));
           // dgram emits 'close' on a later tick of the real event loop.
           setTimeout(() => {
+            server.close();
+            server = null;
             try {
               assert.strictEqual(calls.length, 1, `close callback must fire once, fired ${calls.length} times`);
               assert.ok(!calls[0], `close should not fail, got ${calls[0] && calls[0].message}`);
               assert.strictEqual(reported.length, 2, `the late send error should also be reported, saw ${reported.length}`);
               assert.ok(reported[1].message.includes('write failed'),
                 `errorHandler should get the send error, got ${reported[1].message}`);
+              done();
+            } catch (assertErr) {
+              done(assertErr);
+            }
+          }, 20);
+        }).catch(done);
+      });
+    });
+
+    it('does not report a send error that closing the socket caused', done => {
+      server = createServer('udp', opts => {
+        clock = sinon.useFakeTimers();
+        // The stuck send also trips close()'s force-close warning.
+        consoleErrorStub = sinon.stub(console, 'error');
+        const reported = [];
+        const client = createHotShotsClient(Object.assign(opts, {
+          maxBufferSize: 1024,
+          bufferFlushInterval: 100000,
+          closingFlushInterval: 5,
+          errorHandler: err => reported.push(err)
+        }), 'client');
+        let sendCallback = null;
+        client.socket.send = (buf, callback) => { sendCallback = callback; };
+        // Closing fails the send still in flight, as destroying a tcp socket
+        // whose connect never completed fails its pending write.
+        const realClose = client.socket.close;
+        client.socket.close = () => {
+          realClose();
+          const closeErr = new Error('Socket closed before the connection was established');
+          closeErr.code = 'ERR_SOCKET_CLOSED_BEFORE_CONNECTION';
+          sendCallback(closeErr);
+        };
+        client.increment('buffered.metric');
+        const calls = [];
+        client.close(err => calls.push(err));
+
+        clock.tickAsync(constants.FLUSH_TIMEOUT).then(() => {
+          assert.strictEqual(reported.length, 1, 'giving up on the final flush should be reported');
+          assert.strictEqual(reported[0].code, constants.FLUSH_TIMEOUT_CODE);
+          return clock.tickAsync(5 * 12);
+        }).then(() => {
+          clock.restore();
+          clock = null;
+          // dgram emits 'close' on a later tick of the real event loop.
+          setTimeout(() => {
+            server.close();
+            server = null;
+            try {
+              assert.ok(sendCallback, 'the buffered payload should have been handed to the transport');
+              assert.strictEqual(calls.length, 1, `close callback must fire once, fired ${calls.length} times`);
+              assert.ok(!calls[0], `close should not fail, got ${calls[0] && calls[0].message}`);
+              assert.deepStrictEqual(reported.map(err => err.code), [constants.FLUSH_TIMEOUT_CODE],
+                'the dropped flush should be reported once, not again for the failure closing caused');
               // close() zeroed the counter when it stopped waiting, and the
               // late send callback must not take it below that.
               assert.strictEqual(client.messagesInFlight, 0, 'the late send callback must not drive messagesInFlight negative');
-              server.close();
-              server = null;
               done();
             } catch (assertErr) {
               done(assertErr);
@@ -1438,6 +1491,215 @@ describe('#close', () => {
             done(assertErr);
           }
         }, 500);
+      });
+
+      it('stream: gives the close callback only the first error while close waits', done => {
+        const stream = createSlowDestroyStream();
+        const calls = [];
+        const consoleErrorStub = sinon.stub(console, 'error');
+        const client = createHotShotsClient({
+          protocol: 'stream',
+          stream: stream,
+          closingFlushInterval: 5,
+          errorHandler: () => {} // eslint-disable-line no-empty-function
+        }, 'client');
+
+        stream.destroy();
+        client.close(err => calls.push(err));
+        // After close attaches its listener, which takes a closingFlushInterval
+        // or two, and before the destroy fails at 300ms, so both errors arrive
+        // while close waits.
+        setTimeout(() => stream.emit('error', new Error('earlier stream error')), 100);
+
+        setTimeout(() => {
+          const logged = consoleErrorStub.getCalls().map(call => String(call.args[0]));
+          consoleErrorStub.restore();
+          try {
+            assert.deepStrictEqual(uncaught.map(err => err.message), []);
+            assert.strictEqual(calls.length, 1, `close callback must fire exactly once, fired ${calls.length} times`);
+            assert.ok(calls[0] && calls[0].message.includes('earlier stream error'),
+              `the close callback should get the first error, got ${calls[0] && calls[0].message}`);
+            assert.ok(logged.some(msg => msg.includes('late destroy failure')),
+              `the second error should be logged, saw ${JSON.stringify(logged)}`);
+            done();
+          } catch (assertErr) {
+            done(assertErr);
+          }
+        }, 500);
+      });
+
+      /**
+       * Builds a stream-like object with destroyed but no closed flag, as a
+       * hand-written stream or one from an older stream library has. Nothing
+       * on it tells a finished destroy from a pending one.
+       * @param {Object} [options] - the destroy's behavior
+       * @param {boolean} [options.emitClose] - false leaves out the 'close' event
+       * @param {Error|null} [options.destroyError] - what the destroy fails with
+       * @param {number} [options.destroyDelay] - ms until the destroy finishes
+       * @returns {EventEmitter} the stream
+       */
+      const createStreamWithoutClosedFlag = (options = {}) => {
+        const emitClose = options.emitClose !== false;
+        const destroyError = options.destroyError === undefined ?
+          new Error('late destroy failure') :
+          options.destroyError;
+        const stream = new EventEmitter();
+        stream.destroyed = false;
+        stream._writableState = { emitClose: emitClose };
+        stream.write = (buf, callback) => {
+          callback();
+          return true;
+        };
+        stream.destroy = () => {
+          if (stream.destroyed) {
+            return;
+          }
+          stream.destroyed = true;
+          setTimeout(() => {
+            if (destroyError) {
+              stream.emit('error', destroyError);
+            }
+            if (emitClose) {
+              stream.emit('close');
+            }
+          }, options.destroyDelay === undefined ? 300 : options.destroyDelay);
+        };
+        return stream;
+      };
+
+      it('stream: routes a pending destroy\'s error on a stream without a closed flag', done => {
+        const stream = createStreamWithoutClosedFlag();
+        const seen = [];
+        const calls = [];
+        const client = createHotShotsClient({
+          protocol: 'stream',
+          stream: stream,
+          errorHandler: err => seen.push(err.message)
+        }, 'client');
+
+        stream.destroy();
+        client.close(err => calls.push(err));
+
+        setTimeout(() => {
+          try {
+            assert.deepStrictEqual(uncaught.map(err => err.message), [],
+              'the late destroy error must not escape as an uncaught exception');
+            // Nothing tells the close that the destroy is still pending, so it
+            // calls back without waiting on it.
+            assert.strictEqual(calls.length, 1, `close callback must fire exactly once, fired ${calls.length} times`);
+            assert.ok(!calls[0], `close should not fail, got ${calls[0] && calls[0].message}`);
+            assert.ok(seen.some(msg => msg.includes('late destroy failure')),
+              `the late destroy error should reach errorHandler, saw ${JSON.stringify(seen)}`);
+            done();
+          } catch (assertErr) {
+            done(assertErr);
+          }
+        }, 500);
+      });
+
+      it('stream: routes a destroy error on a stream without a closed flag built with emitClose: false', done => {
+        const stream = createStreamWithoutClosedFlag({ emitClose: false });
+        const seen = [];
+        const client = createHotShotsClient({
+          protocol: 'stream',
+          stream: stream,
+          errorHandler: err => seen.push(err.message)
+        }, 'client');
+
+        // close() starts the destroy itself here.
+        client.close();
+
+        setTimeout(() => {
+          try {
+            assert.deepStrictEqual(uncaught.map(err => err.message), [],
+              'the late destroy error must not escape as an uncaught exception');
+            assert.ok(seen.some(msg => msg.includes('late destroy failure')),
+              `the late destroy error should reach errorHandler, saw ${JSON.stringify(seen)}`);
+            done();
+          } catch (assertErr) {
+            done(assertErr);
+          }
+        }, 500);
+      });
+
+      it('stream: routes a pending destroy\'s error on a stream without a closed flag after a send error', done => {
+        const stream = createStreamWithoutClosedFlag();
+        const consoleErrorStub = sinon.stub(console, 'error');
+        const client = createHotShotsClient({ protocol: 'stream', stream: stream }, 'client');
+
+        stream.destroy();
+        client.close(() => {
+          // With no callback or errorHandler, the failed send is emitted on the
+          // stream as an 'error', ahead of the destroy's own.
+          client.increment('after.close');
+        });
+
+        setTimeout(() => {
+          const logged = consoleErrorStub.getCalls().map(call => String(call.args[0]));
+          consoleErrorStub.restore();
+          try {
+            assert.deepStrictEqual(uncaught.map(err => err.message), [],
+              'the late destroy error must not escape as an uncaught exception');
+            assert.ok(logged.some(msg => msg.includes('late destroy failure')),
+              `the late destroy error should be logged, saw ${JSON.stringify(logged)}`);
+            done();
+          } catch (assertErr) {
+            done(assertErr);
+          }
+        }, 500);
+      });
+
+      it('stream: gives errorHandler every error after close on a stream without a closed flag', done => {
+        const stream = createStreamWithoutClosedFlag();
+        const seen = [];
+        const consoleErrorStub = sinon.stub(console, 'error');
+        const client = createHotShotsClient({
+          protocol: 'stream',
+          stream: stream,
+          errorHandler: err => seen.push(err.message)
+        }, 'client');
+
+        stream.destroy();
+        client.close(() => {
+          // The stream's own error, ahead of the one its destroy fails with.
+          stream.emit('error', new Error('earlier stream error'));
+        });
+
+        setTimeout(() => {
+          const logged = consoleErrorStub.getCalls().map(call => String(call.args[0]));
+          consoleErrorStub.restore();
+          try {
+            assert.deepStrictEqual(uncaught.map(err => err.message), []);
+            assert.ok(seen.some(msg => msg.includes('earlier stream error')),
+              `the earlier error should reach errorHandler, saw ${JSON.stringify(seen)}`);
+            assert.ok(seen.some(msg => msg.includes('late destroy failure')),
+              `the destroy error should reach errorHandler too, saw ${JSON.stringify(seen)}, logged ${JSON.stringify(logged)}`);
+            done();
+          } catch (assertErr) {
+            done(assertErr);
+          }
+        }, 500);
+      });
+
+      it('stream: completes close on a stream without a closed flag whose destroy already finished', done => {
+        const stream = createStreamWithoutClosedFlag({ destroyError: null, destroyDelay: 10 });
+        const calls = [];
+        const client = createHotShotsClient({ protocol: 'stream', stream: stream }, 'client');
+
+        stream.destroy();
+        stream.once('close', () => {
+          // No further 'close' will come, so waiting on one would hang.
+          client.close(err => calls.push(err));
+          setTimeout(() => {
+            try {
+              assert.strictEqual(calls.length, 1, `close callback must fire exactly once, fired ${calls.length} times`);
+              assert.ok(!calls[0], `close should not fail, got ${calls[0] && calls[0].message}`);
+              done();
+            } catch (assertErr) {
+              done(assertErr);
+            }
+          }, 100);
+        });
       });
     });
   });
