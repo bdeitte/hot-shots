@@ -1,6 +1,16 @@
 CHANGELOG
 =========
 
+## Unreleased
+
+* [@bdeitte](https://github.com/bdeitte) BREAKING: Support assigning or clearing `errorHandler` after construction. Socket errors, telemetry errors and child clients follow the change, and a child client without its own `errorHandler` now uses its parent's current handler instead of a copy taken at creation
+* [@bdeitte](https://github.com/bdeitte) Eliminate per-packet DNS lookups on UDP. A client with no `host` now makes no `dns.lookup` calls, and a `cacheDns` client no longer repeats its lookup on every packet, so neither creates the APM spans those lookups generate ([DataDog/dd-trace-js#2984](https://github.com/DataDog/dd-trace-js/issues/2984)). `cacheDns` lookups are also pinned to the socket's address family, so a `udp4` client whose hostname resolves to `::1` first still reaches an IPv4 agent
+* [@bdeitte](https://github.com/bdeitte) Contain an `errorHandler` that throws, reporting the throw with `console.error`. Previously it could escape as an uncaught exception from a socket `error` event or failed send, or propagate out of the constructor, `check()` or `event()`
+* [@bdeitte](https://github.com/bdeitte) Fix `close()` never calling back on a `tcp` or `stream` client whose socket was already destroyed, or on a `stream` built with `emitClose: false`, and a metric sent after `close()` on a `stream` client throwing
+* [@bdeitte](https://github.com/bdeitte) Bound the final buffered flush in `close()` and the wait in `flush(callback)` at 5 seconds, so a `tcp` connection that never completes no longer hangs them. Past the bound, `flush` calls back with a `HOTSHOTS_FLUSH_TIMEOUT` error, and `close()` reports it and still closes the socket
+* [@bdeitte](https://github.com/bdeitte) Fix `tcp`/`uds` socket replacement after a connection error. `tcpGracefulErrorHandling: false` and `udsGracefulErrorHandling: false` now also stop it after a failed send, a `tcp` connection that fails within `tcpGracefulRestartRateLimit` is replaced by a later send, a `protocol` given in uppercase now reconnects, a connection error during `close()` no longer opens a socket that outlives it, and a failed replacement no longer leaves the old socket without its `errorHandler`
+* [@bdeitte](https://github.com/bdeitte) Fix child clients after a `tcp`/`uds` connection error. A failed send on a child now has its parent replace the shared socket, instead of the child opening its own connection and closing the parent's, and children send on the parent's replacement instead of failing every send
+
 ## 18.0.2 (2026-11-29)
 
 * [@bdeitte](https://github.com/bdeitte) Sanitize metric values, event titles and options, and service check names, hostnames, statuses and messages, so text passed to them can no longer end the line and inject other metrics, events or service checks. String values for metric types other than `set` also have `:` replaced, so one call can't send several values to the Datadog Agent. Reported by [@Artur12555](https://github.com/Artur12555) in [GHSA-gvcp-22j3-2v7f](https://github.com/bdeitte/hot-shots/security/advisories/GHSA-gvcp-22j3-2v7f)
