@@ -12,6 +12,7 @@ CHANGELOG
 * [@bdeitte](https://github.com/bdeitte) BREAKING: Deliver send failures on a later tick rather than on the stack of the send, so a callback that sends a metric on failure can no longer grow the stack without bound. Code that read a failure right after the send returned now sees it a tick later. A `tcp` or `uds` socket whose send fails is still replaced at once, so the sends after it go out on the replacement
 * [@bdeitte](https://github.com/bdeitte) Log, rather than pass back to `errorHandler`, the failure of a metric sent from inside `errorHandler`, so a handler that sends a metric on every failure cannot loop against a failing transport or keep a closed client's process from exiting
 * [@bdeitte](https://github.com/bdeitte) Wait out `tcpGracefulRestartRateLimit` or `udsGracefulRestartRateLimit` after a failed `tcp` or `uds` socket replacement too, rather than trying again, and reporting the failure again, on every failed send
+* [@bdeitte](https://github.com/bdeitte) Keep a metric sent from a `flush()` callback when nothing was buffered. With buffering on, such a metric was cleared along with the empty flush and never sent
 * [@bdeitte](https://github.com/bdeitte) Contain a send callback that throws, reporting it with `console.error` and continuing. Such a throw previously could end the process
 * [@bdeitte](https://github.com/bdeitte) Add NETWORKING.md, documenting the send path and failure modes of each transport, and link it from README.md
 

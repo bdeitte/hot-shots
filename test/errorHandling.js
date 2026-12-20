@@ -716,6 +716,7 @@ describe('#errorHandling', () => {
 
     [
       { mode: 'unbuffered', opts: {} },
+      { mode: 'buffered', opts: { maxBufferSize: 1000, bufferFlushInterval: 10 } },
       { mode: 'aggregated', opts: { aggregation: { flushInterval: 10 } } }
     ].forEach(({ mode, opts }) => {
       it(`should pass the failure of a metric a flush callback sends to errorHandler, ${mode}`, done => {
