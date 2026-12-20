@@ -250,8 +250,8 @@ the process open.
 ## Stream and mock
 
 Stream is a caller-supplied writable. It is newline-terminated and has the same destroyed
-check and write cap as TCP, but no socket replacement. Because the application owns the
-stream:
+check and write cap as TCP, but no socket replacement. A stream with no writableLength
+counts as empty, so the cap never refuses it. Because the application owns the stream:
 
 - close() removes the default 'error' listener, and re-attaches it if destroy() throws.
   After that, the transport's emit drops an 'error' that no listener would receive, so a

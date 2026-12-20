@@ -125,7 +125,7 @@ Parameters (specified as one object passed into hot-shots):
 
   In addition, tags from the `DD_TAGS` environment variable (or its legacy alias `DATADOG_TAGS`) are added to `globalTags`. For example `DD_TAGS=rack:1,team:core` adds `rack:1` and `team:core`. If the value contains no comma, whitespace is used as the separator instead, matching `dd-trace-js` and the Datadog Agent, so `DD_TAGS="env:staging service:my-service"` adds `env:staging` and `service:my-service`. These are applied before the `DD_ENV`/`DD_SERVICE`/`DD_VERSION` mapping above.
 * `maxBufferSize`: If larger than 0,  metrics will be buffered and only sent when the string length is greater than the size. `default: 0` for udp and tcp.  `default: 8192` for uds.
-* `maxPendingWriteBytes`: For `tcp` and `stream` clients, how many bytes may sit unflushed in the socket before further sends are refused. `default: 1048576` (1 MiB).
+* `maxPendingWriteBytes`: For `tcp` and `stream` clients, how many bytes may sit unflushed in the socket before further sends are refused. `default: 1048576` (1 MiB). A `stream` with no `writableLength` property is not capped.
 
   hot-shots refuses sends once more than `maxPendingWriteBytes` has been waiting
   to flush across an event-loop turn without draining. Node otherwise queues

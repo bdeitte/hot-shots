@@ -1,5 +1,6 @@
 const assert = require('assert');
 const constants = require('../lib/constants');
+const { EventEmitter } = require('events');
 const helpers = require('./helpers/helpers.js');
 const net = require('net');
 const { PassThrough } = require('stream');
@@ -221,6 +222,38 @@ describe('#transportBackpressure', () => {
         assert.strictEqual(err, null,
           `the burst is under the default cap and must not be refused, saw ${err && err.code}`);
         done();
+      });
+    });
+
+    it('accepts every send on a stream that does not report writableLength', done => {
+      const written = [];
+      // A minimal stream, as a custom transport might pass, with no
+      // writableLength to measure pending bytes by.
+      const stream = new EventEmitter();
+      stream.write = (buf, callback) => {
+        written.push(String(buf));
+        callback();
+        return true;
+      };
+      stream.destroy = () => {
+        stream.destroyed = true;
+        stream.emit('close');
+      };
+      statsd = createHotShotsClient({ protocol: 'stream', stream: stream }, 'client');
+      statsd.increment('first', 1, firstErr => {
+        // Sent a turn later, by when a stream judged over the cap would be refused.
+        setImmediate(() => {
+          statsd.increment('second', 1, secondErr => {
+            try {
+              assert.ifError(firstErr);
+              assert.ifError(secondErr);
+              assert.deepStrictEqual(written, ['first:1|c\n', 'second:1|c\n']);
+              done();
+            } catch (assertErr) {
+              done(assertErr);
+            }
+          });
+        });
       });
     });
 
