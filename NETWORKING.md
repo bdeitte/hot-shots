@@ -55,8 +55,8 @@ A failure goes to the send's callback, else errorHandler, else console.error plu
 inside an errorHandler call (helpers.isInErrorHandler) with no callback of its own, so a
 handler that sends a metric on every failure cannot loop. When a failure goes to the
 console, a run of queue-full refusals (QUEUE_FULL_CODES) logs only the first. The rest are
-counted, and one summary line is logged when a send next succeeds, so a stalled peer does
-not log a line per metric.
+counted, and one summary line is logged when a send next succeeds or the client closes,
+so a stalled peer does not log a line per metric.
 
 ## Invariants
 
