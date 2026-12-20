@@ -211,7 +211,7 @@ sequenceDiagram
     Client->>Client: code in tcpErrors() / udsErrors()?
     Client->>Client: socket older than<br/>gracefulRestartRateLimit (1000ms)?
     Client->>New: createTransport
-    Client->>Old: close(), unless a child shares it
+    Client->>Old: close(), if this client created it
     Client->>New: re-attach errorHandler +<br/>protocol error handler
     App->>Client: increment(...)
     Client->>New: write
@@ -232,8 +232,8 @@ Two paths reach protocolErrorHandler, and they differ on child clients:
 
 | Path | Runs for children? |
 |---|---|
-| The socket's own 'error' listener, installed by maybeAddProtocolErrorHandler | Only on a socket the child created itself, such as a replacement. A child never installs one on its parent's shared socket |
-| The send callback in sendMessage, for any tcp/uds client with a callback or an errorHandler | Yes. A child still on its parent's socket moves only itself to the new socket and leaves the old one open, since the parent and any siblings still send on it. The old socket's owner replaces it when its own sends fail |
+| The socket's own 'error' listener, installed by maybeAddProtocolErrorHandler | Only on a socket the child created itself, because its parent had none, or a replacement of that socket. A child never installs one on its parent's shared socket |
+| The send callback in sendMessage, for any tcp/uds client with a callback or an errorHandler | Yes, but a child still on its parent's socket does not replace it for itself. protocolErrorHandler walks up to the client that owns the socket, which replaces it and closes the old one, so the parent and every sibling move together. A replacement per child would open a connection per child, and children made per request are rarely closed |
 
 A child still on its parent's socket reads the parent's current socket through the socket
 getter, rather than a copy taken at creation. When the parent replaces its socket and
@@ -363,7 +363,10 @@ sequenceDiagram
   wait, including the drain of in-flight sends, and calls back with HOTSHOTS_FLUSH_TIMEOUT.
   It cancels nothing, since the client stays open. A flush that fails after the guard
   stopped waiting on it is still reported to errorHandler or the console, since the
-  guard is that send's only callback.
+  guard is that send's only callback. The exception is a failure that close() caused by
+  closing the socket, such as a write behind a tcp connect that never completed. The
+  guard checks the socket's closeRequested and only debug-logs it, since that flush was
+  already reported as dropped with HOTSHOTS_FLUSH_TIMEOUT.
 - A flush error outside CLOSE_CONTINUE_CODES aborts the close. _close() never runs and
   the socket stays open, so a caller must not assume a closed socket on error. A failed
   DNS lookup is not such an error. It carries hotShotsCode HOTSHOTS_DNS_LOOKUP_FAILED,
@@ -374,7 +377,11 @@ sequenceDiagram
   are preserved and their callbacks cannot drive messagesInFlight negative afterwards. The
   flush guard is the one exception: it cancels early, because the flush is already stuck.
 - **isSocketClosed()** (tcp, stream) is checked first, since destroy() only emits 'close'
-  once and _close would wait forever on an already-destroyed socket.
+  once and _close would wait forever on an already-destroyed socket. A stream without a
+  closed flag reports closed as soon as it is destroyed, even while its destroy is still
+  running, and canTellSocketClosed() says so. _close then calls back without waiting but
+  leaves its 'error' and 'close' listeners attached, so an error from that destroy is
+  still routed and a later 'close' removes them.
 - **isClosingSilently()** (stream) is checked after socket.close(). A stream built with
   emitClose: false finishes its destroy without any 'close' event, so _close polls for
   the destroy to finish, for up to FLUSH_TIMEOUT. Past that the close callback gets an
