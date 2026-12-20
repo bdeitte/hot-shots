@@ -60,7 +60,8 @@ that mark is only logged. An interval flush of the handler's metrics is therefor
 and a flush the handler overflows still reaches errorHandler. When a failure goes to the
 console, a run of queue-full refusals (QUEUE_FULL_CODES) logs only the first. The rest are
 counted, and one summary line is logged when a send next succeeds or the client closes,
-so a stalled peer does not log a line per metric.
+so a stalled peer does not log a line per metric. A parent and its children share one run
+(_refusalRun), as they share the socket, so closing the parent reports a child's run.
 
 ## Invariants
 

@@ -374,6 +374,41 @@ describe('#transportBackpressure', () => {
       });
     });
 
+    it('logs the count of refusals held back on a child when the parent closes', done => {
+      const stream = new PassThrough();
+      // eslint-disable-next-line no-empty-function
+      stream.on('error', () => {});
+      const client = createHotShotsClient({ protocol: 'stream', stream: stream }, 'client');
+      const child = client.childClient({ prefix: 'child.' });
+
+      const originalConsoleError = console.error;
+      const logged = [];
+      console.error = msg => logged.push(String(msg));
+
+      const big = 'x'.repeat(64 * 1024);
+      for (let i = 0; i < 40; i++) {
+        child.increment(`${big}.${i}`);
+      }
+
+      setImmediate(() => {
+        for (let i = 0; i < 1000; i++) {
+          child.increment('refused.metric');
+        }
+        setTimeout(() => {
+          client.close(() => {
+            console.error = originalConsoleError;
+            const summary = logged.filter(msg => msg.includes('more metrics'));
+            assert.strictEqual(summary.length, 1,
+              'closing the parent should log one summary of the child\'s held-back refusals, ' +
+              `saw ${JSON.stringify(logged)}`);
+            assert.ok(summary[0].includes('999'),
+              `the summary should count the held-back refusals, saw ${summary[0]}`);
+            done();
+          });
+        }, 50);
+      });
+    });
+
     it('drains messagesInFlight back to zero after a burst of refused writes', done => {
       const stream = new PassThrough();
       statsd = createHotShotsClient({ protocol: 'stream', stream: stream }, 'client');
