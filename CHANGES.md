@@ -10,6 +10,7 @@ CHANGELOG
 * [@bdeitte](https://github.com/bdeitte) Bound the final buffered flush in `close()` and the wait in `flush(callback)` at 5 seconds, so a `tcp` connection that never completes no longer hangs them. Past the bound, `flush` calls back with a `HOTSHOTS_FLUSH_TIMEOUT` error, and `close()` reports it and still closes the socket
 * [@bdeitte](https://github.com/bdeitte) Fix `tcp`/`uds` socket replacement after a connection error. `tcpGracefulErrorHandling: false` and `udsGracefulErrorHandling: false` now also stop it after a failed send, a `tcp` connection that fails within `tcpGracefulRestartRateLimit` is replaced by a later send, a `protocol` given in uppercase now reconnects, a connection error during `close()` no longer opens a socket that outlives it, and a failed replacement no longer leaves the old socket without its `errorHandler`
 * [@bdeitte](https://github.com/bdeitte) Fix child clients after a `tcp`/`uds` connection error. A failed send on a child now has its parent replace the shared socket, instead of the child opening its own connection and closing the parent's, and children send on the parent's replacement instead of failing every send
+* [@bdeitte](https://github.com/bdeitte) Fix dev-dependency security advisories in glob, minimatch and semver: upgrade nyc from 15.x to 18.x and override glob and minimatch to patched versions
 
 ## 18.0.2 (2026-11-29)
 
