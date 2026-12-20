@@ -1376,12 +1376,15 @@ describe('#udpDns', () => {
         const onSent = i => error => {
           if (error) {
             state.dropped.push(i);
+            state.droppedError = error;
           } else {
             state.delivered++;
           }
           if (state.dropped.length + state.delivered === cap + 1) {
             assert.deepStrictEqual(state.dropped, [0], 'the oldest queued send should be dropped');
             assert.strictEqual(state.delivered, cap);
+            assert.strictEqual(state.droppedError.code, constants.DNS_QUEUE_FULL_CODE);
+            assert.strictEqual(state.droppedError.hotShotsCode, constants.DNS_QUEUE_FULL_CODE);
             done();
           }
         };
@@ -1719,6 +1722,7 @@ describe('#udpDns', () => {
             `messagesInFlight must not go negative, saw ${statsd.messagesInFlight}`);
           assert.strictEqual(errors.length, 1, 'the dropped final flush should be reported');
           assert.strictEqual(errors[0].code, constants.DNS_CANCELLED_CODE);
+          assert.strictEqual(errors[0].hotShotsCode, constants.DNS_CANCELLED_CODE);
           done();
         });
 

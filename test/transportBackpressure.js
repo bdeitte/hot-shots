@@ -211,6 +211,7 @@ describe('#transportBackpressure', () => {
       burstThenProbe({ maxPendingWriteBytes: 64 * 1024 }, err => {
         assert.ok(err, 'the send should be refused past the configured cap');
         assert.strictEqual(err.code, constants.WRITE_QUEUE_FULL_CODE);
+        assert.strictEqual(err.hotShotsCode, constants.WRITE_QUEUE_FULL_CODE);
         done();
       });
     });
@@ -422,6 +423,7 @@ describe('#transportBackpressure', () => {
         // write that never connected, and that late failure is reported too.
         assert.ok(reported.length > 0, 'giving up on the final flush should be reported');
         assert.strictEqual(reported[0].code, constants.FLUSH_TIMEOUT_CODE);
+        assert.strictEqual(reported[0].hotShotsCode, constants.FLUSH_TIMEOUT_CODE);
         done();
       });
     });

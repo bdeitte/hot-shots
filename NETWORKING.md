@@ -337,11 +337,15 @@ sequenceDiagram
 
 ## Error code reference
 
+Every HOTSHOTS_* code is on the error's hotShotsCode, which Client reads to pick the
+telemetry bucket and decide whether close() continues. It is on code too, except for the
+two marked below, where code keeps the resolver's own code, such as ENOTFOUND.
+
 | Code | Transport | Meaning | Telemetry bucket |
 |---|---|---|---|
 | HOTSHOTS_DNS_QUEUE_FULL | udp (cacheDns) | 1000 sends already queued behind a lookup; oldest dropped | queue |
-| HOTSHOTS_DNS_COOLDOWN (on hotShotsCode; code stays the resolver's) | udp (cacheDns) | a recent lookup failed and the next attempt is not due yet | queue |
-| HOTSHOTS_DNS_LOOKUP_FAILED (on hotShotsCode; code stays the resolver's) | udp | the lookup failed, cold cacheDns or per packet. Also set on a send refused because this.dnsError is set, which telemetry does not count | writer |
+| HOTSHOTS_DNS_COOLDOWN (code stays the resolver's) | udp (cacheDns) | a recent lookup failed and the next attempt is not due yet | queue |
+| HOTSHOTS_DNS_LOOKUP_FAILED (code stays the resolver's) | udp | the lookup failed, cold cacheDns or per packet. Also set on a send refused because this.dnsError is set, which telemetry does not count | writer |
 | HOTSHOTS_DNS_CANCELLED | udp (cacheDns) | queued behind a lookup, cancelled by close() | queue |
 | HOTSHOTS_DNS_CLOSED | udp (cacheDns) | send arrived after close() latched the queue shut | queue |
 | HOTSHOTS_UDS_RETRY_CANCELLED | uds | a retry was waiting out its backoff when close() ran | queue |

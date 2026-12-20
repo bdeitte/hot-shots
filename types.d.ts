@@ -7,13 +7,13 @@ export type Cardinality = 'none' | 'low' | 'orchestrator' | 'high';
 /**
  * An Error reported to an errorHandler or a send callback.
  *
- * `code` carries the underlying transport or resolver code, such as `ENOTFOUND`
- * or `ERR_SOCKET_DESTROYED`, and for most refusals holds the `HOTSHOTS_*` code
- * directly. A `uds` error can carry a number: `1` for congestion, or a negative
- * errno. `hotShotsCode` is set only where `code` has to stay the resolver's
- * own value, so existing handlers keep matching: `HOTSHOTS_DNS_COOLDOWN` on a
- * send refused during a `cacheDns` cooldown, and `HOTSHOTS_DNS_LOOKUP_FAILED`
- * on a send whose DNS lookup failed.
+ * `hotShotsCode` is set on every failure hot-shots classified, to its
+ * `HOTSHOTS_*` code. `code` carries the same code, except where it keeps the
+ * resolver's own, such as `ENOTFOUND`, so existing handlers keep matching: a
+ * send refused during a `cacheDns` cooldown (`HOTSHOTS_DNS_COOLDOWN`), and a
+ * send whose DNS lookup failed (`HOTSHOTS_DNS_LOOKUP_FAILED`). Other failures
+ * carry only the transport's `code`, such as `ERR_SOCKET_DESTROYED`. A `uds`
+ * error can carry a number: `1` for congestion, or a negative errno.
  */
 export interface SendError extends Error {
   code?: string | number;

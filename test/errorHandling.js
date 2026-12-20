@@ -619,6 +619,7 @@ describe('#errorHandling', () => {
         assert.strictEqual(state.handlerErrors.length, 1,
           `errorHandler should see only the refused send after close, saw ${state.handlerErrors.length}`);
         assert.strictEqual(state.handlerErrors[0].code, constants.DNS_CLOSED_CODE);
+        assert.strictEqual(state.handlerErrors[0].hotShotsCode, constants.DNS_CLOSED_CODE);
         const logged = state.logged.filter(msg => msg.includes('no longer accepted'));
         assert.strictEqual(logged.length, 1,
           `the handler's refused send should be logged once, saw ${JSON.stringify(state.logged)}`);
@@ -2609,6 +2610,7 @@ describe('#errorHandling', () => {
                     assert.ok(state.err && state.err !== 'not called',
                       'the abandoned retry should fail its callback rather than hang');
                     assert.strictEqual(state.err.code, constants.UDS_RETRY_CANCELLED_CODE);
+                    assert.strictEqual(state.err.hotShotsCode, constants.UDS_RETRY_CANCELLED_CODE);
                     done();
                   });
                 });
@@ -2778,7 +2780,8 @@ describe('#errorHandling', () => {
               const dropped = [];
               for (let i = 0; i < total; i++) {
                 client.timing(`capped.${i}`, 100, err => {
-                  if (err && err.code === constants.UDS_RETRY_QUEUE_FULL_CODE) {
+                  if (err && err.code === constants.UDS_RETRY_QUEUE_FULL_CODE &&
+                    err.hotShotsCode === constants.UDS_RETRY_QUEUE_FULL_CODE) {
                     dropped.push(i);
                   }
                 });

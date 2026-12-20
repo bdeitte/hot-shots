@@ -146,6 +146,7 @@ describe('#enqueueCallback', () => {
           assert.ok(state.error.message.startsWith('Error sending hot-shots message: '),
             `expected the send-error prefix, saw ${state.error.message}`);
           assert.strictEqual(state.error.code, 'HOTSHOTS_SOCKET_NOT_CREATED');
+          assert.strictEqual(state.error.hotShotsCode, 'HOTSHOTS_SOCKET_NOT_CREATED');
           assert.strictEqual(state.ranOnCallingFrame, false,
             'the failure callback must not run on the calling frame');
           done();
