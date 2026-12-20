@@ -241,8 +241,16 @@ failure to replaceSocketNow, for every client with or without an errorHandler. W
 the deferred callback would fail every send issued in the meantime, such as the rest of a
 synchronous burst, where replacing now sends them on the new socket. The send that failed
 still fails. Once replaceSocketNow has run, the deferred callback does not try again. With
-no errorHandler the failure is still emitted on the socket, marked by markReplacementTried
-so the socket's own listener ignores it.
+no errorHandler the failure is still emitted on the socket that made the send, even once it
+has been replaced, so listeners on that socket still see it. It is marked by
+markReplacementTried, so that socket's own listener ignores it.
+
+A replacement that fails reports to errorHandler on the same stack, and leaves the old
+socket and its creation time in place, so the rate limit does not stop another attempt. A
+handler that sends a metric would send on that socket, and the send would try the
+replacement again, recursing until the stack ran out. protocolErrorHandler therefore marks
+the owner with _replacingSocket while it replaces, and a send made in the meantime leaves
+the replacement to the attempt already under way.
 
 A child still on its parent's socket reads the parent's current socket through the socket
 getter, rather than a copy taken at creation. When the parent replaces its socket and

@@ -1499,6 +1499,84 @@ describe('#errorHandling', () => {
             });
           });
 
+          it('should not retry a failing socket replacement from an errorHandler that sends a metric', (done) => {
+            let armed = false;
+            let depth = 0;
+            let maxDepth = 0;
+            let calls = 0;
+            withDestroyedSocket({
+              errorHandler() {
+                if (!armed) {
+                  return;
+                }
+                calls++;
+                depth++;
+                maxDepth = Math.max(maxDepth, depth);
+                // Bounded so the test ends even when the replacement recurses.
+                if (depth < 5 && calls < 20) {
+                  statsd.increment('from.handler');
+                }
+                depth--;
+              }
+            }, () => {
+              const originalConnect = net.connect;
+              net.connect = () => {
+                throw new Error('connect refused');
+              };
+              armed = true;
+              statsd.increment('finds.destroyed');
+              setTimeout(() => {
+                net.connect = originalConnect;
+                armed = false;
+                ignoreErrors = true;
+                statsd.close(() => {
+                  statsd = null;
+                  try {
+                    // One level for a send failure, and one for the failed
+                    // replacement a send from that handler tries. Deeper means
+                    // a send from the handler retried a replacement that was
+                    // still failing on the same stack.
+                    assert.ok(maxDepth <= 2, `the errorHandler re-entered ${maxDepth} deep`);
+                    done();
+                  } catch (assertErr) {
+                    done(assertErr);
+                  }
+                });
+              }, 50);
+            });
+          });
+
+          it('should emit a send failure on the socket that made the send once that socket is replaced', (done) => {
+            withDestroyedSocket({}, () => {
+              const sentOn = statsd.socket;
+              const seen = [];
+              const logged = [];
+              const originalConsoleError = console.error;
+              sentOn.on('error', err => seen.push(err.message));
+              console.error = msg => logged.push(String(msg));
+              statsd.increment('finds.destroyed');
+              // Past the deferred failure report.
+              setTimeout(() => {
+                console.error = originalConsoleError;
+                const replaced = statsd.socket !== sentOn;
+                ignoreErrors = true;
+                statsd.close(() => {
+                  statsd = null;
+                  try {
+                    assert.ok(replaced, 'the destroyed socket should have been replaced');
+                    assert.ok(seen.some(msg => msg.includes('Socket is destroyed')),
+                      `the failure should reach the socket that made the send, saw ${JSON.stringify(seen)}`);
+                    assert.strictEqual(logged.filter(msg => msg.includes('Socket is destroyed')).length, 1,
+                      `the failure should be logged once, saw ${JSON.stringify(logged)}`);
+                    done();
+                  } catch (assertErr) {
+                    done(assertErr);
+                  }
+                });
+              }, 50);
+            });
+          });
+
           it('should open one connection, not one per child, when children with an errorHandler send on a destroyed shared socket', (done) => {
             // A port with nothing listening yet, so the first connect is refused.
             const probe = net.createServer();
