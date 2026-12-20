@@ -70,7 +70,7 @@ These hold for every transport and explain most of the non-obvious code.
 
 | Invariant | Why |
 |---|---|
-| A send failure never calls back on the send's own stack frame (failLater) | The documented errorHandler pattern is "emit a metric when a send fails". An inline callback would recurse into the same failing path until RangeError. unix-dgram calls its send callback synchronously, so the uds transport routes its failures through failLater too. So does Client, for a send it refuses before reaching a transport |
+| A send failure never calls back on the send's own stack frame (failLater) | The documented errorHandler pattern is "emit a metric when a send fails". An inline callback would recurse into the same failing path until RangeError. unix-dgram calls its send callback synchronously, so the uds transport routes its failures through failLater too. So does Client, for a send it refuses before reaching a transport. Only the callback waits: a tcp or uds failure known before send() returns also goes at once to send()'s optional third argument, so the socket is replaced before the next send (see Graceful restart) |
 | Every queued send is called back exactly once | The drain in close() waits on messagesInFlight, and a swallowed callback hangs it |
 | A user callback that throws never escapes a fan-out (invokeCallback) | Batch flushes would otherwise abandon the rest of the batch, or the close itself |
 | In-memory queueing is capped in every transport | Each transport can otherwise accumulate without bound when its peer is gone |
@@ -180,8 +180,8 @@ when the default is disabled, such as under `--no-network-family-autoselection`.
 
 ```mermaid
 flowchart TD
-    S["send(buf, cb)"] --> D{"socket.destroyed?"}
-    D -->|yes| E1["failLater → ERR_SOCKET_DESTROYED"]
+    S["send(buf, cb, onFailNow)"] --> D{"socket.destroyed?"}
+    D -->|yes| E1["onFailNow(ERR_SOCKET_DESTROYED),<br/>then failLater → cb(err)"]
     D -->|no| W{"over cap for a full turn?"}
     W -->|yes| E2["failLater → HOTSHOTS_WRITE_QUEUE_FULL"]
     W -->|no| WR["socket.write(msg + '\\n', 'ascii', cb)"]
@@ -233,7 +233,16 @@ Two paths reach protocolErrorHandler, and they differ on child clients:
 | Path | Runs for children? |
 |---|---|
 | The socket's own 'error' listener, installed by maybeAddProtocolErrorHandler | Only on a socket the child created itself, because its parent had none, or a replacement of that socket. A child never installs one on its parent's shared socket |
-| The send callback in sendMessage, for any tcp/uds client with a callback or an errorHandler | Yes, but a child still on its parent's socket does not replace it for itself. protocolErrorHandler walks up to the client that owns the socket, which replaces it and closes the old one, so the parent and every sibling move together. A replacement per child would open a connection per child, and children made per request are rarely closed |
+| A failed send in sendMessage: at once through replaceSocketNow when the transport knows the failure before send() returns, otherwise from the deferred send callback for a client with a callback or an errorHandler | Yes, but a child still on its parent's socket does not replace it for itself. protocolErrorHandler walks up to the client that owns the socket, which replaces it and closes the old one, so the parent and every sibling move together. A replacement per child would open a connection per child, and children made per request are rarely closed |
+
+The tcp transport knows before send() returns when a send finds its socket destroyed, and
+the uds transport knows when unix-dgram fails a send without a retry. Either passes the
+failure to replaceSocketNow, for every client with or without an errorHandler. Waiting for
+the deferred callback would fail every send issued in the meantime, such as the rest of a
+synchronous burst, where replacing now sends them on the new socket. The send that failed
+still fails. Once replaceSocketNow has run, the deferred callback does not try again. With
+no errorHandler the failure is still emitted on the socket, marked by markReplacementTried
+so the socket's own listener ignores it.
 
 A child still on its parent's socket reads the parent's current socket through the socket
 getter, rather than a copy taken at creation. When the parent replaces its socket and
@@ -256,7 +265,10 @@ unix-dgram's native send turns EAGAIN, EWOULDBLOCK and ENOBUFS into that sentine
 (err.code === 1, message 'congestion'), so in practice the congestion check is what
 triggers a retry. unix-dgram calls the send callback synchronously, inside send(), so a
 final failure goes through failLater rather than calling back on the send's own stack
-frame:
+frame. A first attempt that fails without a retry is also passed to onFailNow, so the
+client can replace the socket at once. That waits until socket.send() has returned, since
+replacing the socket closes it, and unix-dgram must not be closed from inside its own send
+callback:
 
 ```mermaid
 flowchart TD

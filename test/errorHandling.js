@@ -1326,6 +1326,179 @@ describe('#errorHandling', () => {
             });
           });
 
+          /**
+           * Builds a tcp client whose socket was refused inside the restart
+           * rate limit, so it is left destroyed rather than replaced, then
+           * clears the rate limit and starts an agent on the same port.
+           * @param {Object} options - extra client options
+           * @param {Function} onReady - called with the agent's received text
+           *   getter once a send would find the destroyed socket
+           * @returns {void}
+           */
+          function withDestroyedSocket(options, onReady) {
+            // A port with nothing listening yet, so the first connect is refused.
+            const probe = net.createServer();
+            probe.listen(0, '127.0.0.1', () => {
+              const port = probe.address().port;
+              probe.close(() => {
+                statsd = createHotShotsClient(Object.assign({
+                  protocol: 'tcp',
+                  host: '127.0.0.1',
+                  port,
+                  // Long enough that the refusal always lands inside it.
+                  tcpGracefulRestartRateLimit: 60000
+                }, options), 'client');
+                const refusedSocket = statsd.socket;
+                // Removed after the refusal: with no errorHandler, a failed
+                // send is emitted on this socket as well.
+                const onRefused = () => {
+                  refusedSocket.removeListener('error', onRefused);
+                  setImmediate(() => {
+                    refusedSocket.createdAt = Date.now() - 120000;
+                    let received = '';
+                    server = net.createServer(sock => {
+                      sock.on('data', chunk => {
+                        received += chunk.toString();
+                      });
+                    });
+                    server.listen(port, '127.0.0.1', () => onReady(() => received));
+                  });
+                };
+                refusedSocket.on('error', onRefused);
+              });
+            });
+          }
+
+          it('should send the rest of a burst on the replacement once a send finds the socket destroyed', (done) => {
+            withDestroyedSocket({
+              // eslint-disable-next-line no-empty-function
+              errorHandler() {}
+            }, () => {
+              const errors = [];
+              let calledBack = 0;
+              /**
+               * Records one send's result, and asserts once all have called back.
+               * @param {number} i - the send's position in the burst
+               * @returns {Function} the send callback
+               */
+              const onSent = i => err => {
+                errors[i] = err;
+                calledBack++;
+                if (calledBack !== 4) {
+                  return;
+                }
+                ignoreErrors = true;
+                statsd.close(() => {
+                  statsd = null;
+                  try {
+                    assert.strictEqual(errors[0] && errors[0].code, 'ERR_SOCKET_DESTROYED',
+                      'the send that found the socket destroyed should fail');
+                    assert.deepStrictEqual(errors.slice(1), [null, null, null],
+                      'the rest of the burst should go out on the replacement');
+                    done();
+                  } catch (assertErr) {
+                    done(assertErr);
+                  }
+                });
+              };
+              // A synchronous burst, as an unbuffered client sends one.
+              for (let i = 0; i < 4; i++) {
+                statsd.increment(`burst.${i}`, onSent(i));
+              }
+            });
+          });
+
+          it('should send the rest of a burst on the replacement with no errorHandler or callback', (done) => {
+            withDestroyedSocket({}, received => {
+              const originalConsoleError = console.error;
+              // The send that finds the socket destroyed is logged.
+              // eslint-disable-next-line no-empty-function
+              console.error = () => {};
+              for (let i = 0; i < 4; i++) {
+                statsd.increment(`burst.${i}`);
+              }
+              setTimeout(() => {
+                console.error = originalConsoleError;
+                ignoreErrors = true;
+                const text = received();
+                statsd.close(() => {
+                  statsd = null;
+                  try {
+                    ['burst.1:', 'burst.2:', 'burst.3:'].forEach(name => {
+                      assert.ok(text.includes(name), `the agent should receive ${name} saw ${JSON.stringify(text)}`);
+                    });
+                    done();
+                  } catch (assertErr) {
+                    done(assertErr);
+                  }
+                });
+              }, 200);
+            });
+          });
+
+          it('should try a failed send\'s socket replacement once with no errorHandler or callback', (done) => {
+            withDestroyedSocket({}, () => {
+              const originalConnect = net.connect;
+              const originalConsoleError = console.error;
+              const logged = [];
+              net.connect = () => {
+                throw new Error('connect refused');
+              };
+              console.error = msg => logged.push(String(msg));
+              statsd.increment('finds.destroyed');
+              // Past the deferred failure report, where the failure is also
+              // emitted on the socket.
+              setTimeout(() => {
+                net.connect = originalConnect;
+                console.error = originalConsoleError;
+                ignoreErrors = true;
+                statsd.close(() => {
+                  statsd = null;
+                  try {
+                    const attempts = logged.filter(msg => msg.includes('Could not replace tcp connection'));
+                    assert.strictEqual(attempts.length, 1,
+                      `the replacement should be tried once, saw ${JSON.stringify(logged)}`);
+                    done();
+                  } catch (assertErr) {
+                    done(assertErr);
+                  }
+                });
+              }, 50);
+            });
+          });
+
+          it('should try a failed send\'s socket replacement once with an errorHandler', (done) => {
+            const handled = [];
+            withDestroyedSocket({
+              errorHandler(err) {
+                handled.push(err.message);
+              }
+            }, () => {
+              const originalConnect = net.connect;
+              net.connect = () => {
+                throw new Error('connect refused');
+              };
+              statsd.increment('finds.destroyed');
+              // Past the deferred failure report, which also reaches
+              // errorHandler.
+              setTimeout(() => {
+                net.connect = originalConnect;
+                ignoreErrors = true;
+                statsd.close(() => {
+                  statsd = null;
+                  try {
+                    const attempts = handled.filter(msg => msg.includes('Could not replace tcp connection'));
+                    assert.strictEqual(attempts.length, 1,
+                      `the replacement should be tried once, saw ${JSON.stringify(handled)}`);
+                    done();
+                  } catch (assertErr) {
+                    done(assertErr);
+                  }
+                });
+              }, 50);
+            });
+          });
+
           it('should open one connection, not one per child, when children with an errorHandler send on a destroyed shared socket', (done) => {
             // A port with nothing listening yet, so the first connect is refused.
             const probe = net.createServer();
@@ -1961,6 +2134,74 @@ describe('#errorHandling', () => {
                   });
                 });
               }, 5);
+            });
+          });
+
+          it('should send the rest of a burst on the replacement once a send fails with a connection error', (done) => {
+            const code = badUDSConnectionCode();
+            server = createServer('uds', opts => {
+              // unix-dgram calls its send callback synchronously. The first
+              // socket fails every send, as one connected to a receiver that
+              // has gone away does. Its replacement is a real socket.
+              const unixDgramModule = require('unix-dgram'); // eslint-disable-line global-require
+              const realCreateSocket = unixDgramModule.createSocket;
+              unixDgramModule.createSocket = function(type) {
+                const realSocket = realCreateSocket(type);
+                realSocket.send = function(buffer, callback) {
+                  callback(internalError(code, 'bad connection'));
+                };
+                return realSocket;
+              };
+              try {
+                statsd = createHotShotsClient(Object.assign(opts, {
+                  protocol: 'uds',
+                  maxBufferSize: 0,
+                  // eslint-disable-next-line no-empty-function
+                  errorHandler() {}
+                }), 'client');
+              } finally {
+                unixDgramModule.createSocket = realCreateSocket;
+              }
+              // Old enough to clear the graceful-restart rate limit.
+              statsd.socket.createdAt = Date.now() - 60000;
+              const errors = [];
+              let calledBack = 0;
+              /**
+               * Records one send's result, and asserts once all have called back.
+               * @param {number} i - the send's position in the burst
+               * @returns {Function} the send callback
+               */
+              const onSent = i => err => {
+                errors[i] = err;
+                calledBack++;
+                if (calledBack !== 4) {
+                  return;
+                }
+                ignoreErrors = true;
+                // The uds transport emits 'close' synchronously inside close(),
+                // so assert on a later tick: a throw here would escape into
+                // _close() and call this callback again.
+                statsd.close(() => setImmediate(() => {
+                  // Closed here, since afterEach only recognizes a uds server
+                  // through the client. A unix-dgram close is synchronous.
+                  server.close();
+                  server = null;
+                  statsd = null;
+                  try {
+                    assert.strictEqual(errors[0] && errors[0].code, code,
+                      'the send that failed should report its connection error');
+                    assert.deepStrictEqual(errors.slice(1), [null, null, null],
+                      'the rest of the burst should go out on the replacement');
+                    done();
+                  } catch (assertErr) {
+                    done(assertErr);
+                  }
+                }));
+              };
+              // A synchronous burst, as an unbuffered client sends one.
+              for (let i = 0; i < 4; i++) {
+                statsd.increment(`burst.${i}`, onSent(i));
+              }
             });
           });
 
