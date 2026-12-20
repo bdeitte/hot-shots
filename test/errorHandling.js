@@ -714,6 +714,26 @@ describe('#errorHandling', () => {
       });
     });
 
+    [
+      { mode: 'unbuffered', opts: {} },
+      { mode: 'aggregated', opts: { aggregation: { flushInterval: 10 } } }
+    ].forEach(({ mode, opts }) => {
+      it(`should pass the failure of a metric a flush callback sends to errorHandler, ${mode}`, done => {
+        // eslint-disable-next-line no-empty-function
+        const state = createResendingClient(opts, () => {});
+        const restoreSends = failEverySend(state.client);
+        // Nothing is buffered, so the flush calls back on this stack.
+        state.client.flush(() => state.client.increment('after.flush'));
+        settleAndClose(state, restoreSends, 100, messages => {
+          assert.strictEqual(messages.length, 1,
+            `errorHandler should see the flush callback's metric fail, saw ${JSON.stringify(messages)} ` +
+            `and logged ${JSON.stringify(state.logged)}`);
+          assert.ok(messages[0].includes('agent down'), messages[0]);
+          done();
+        });
+      });
+    });
+
     it('should log a failed metric sent from errorHandler rather than pass it back to errorHandler', done => {
       const state = createResendingClient({});
       sendAfterClose(state, () => {
