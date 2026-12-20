@@ -251,3 +251,4 @@ After making whatever changes are needed, you must do the following:
 2. Look at README.md and make an update only if needed
 3. Look at types.d.ts and types.d.mts and make an update only if needed
 4. Add the updates to CHANGES.md
+5. If the change touches lib/transport.js, lib/clientSocket.js, the error codes in lib/constants.js, the telemetry drop buckets, or the send, flush or close paths in lib/statsd.js and lib/helpers.js, update NETWORKING.md so it still matches the code. Keep it concise, and remove text that no longer applies rather than adding to it
