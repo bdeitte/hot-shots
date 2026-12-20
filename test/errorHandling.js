@@ -613,43 +613,105 @@ describe('#errorHandling', () => {
       };
     };
 
-    it('should log a failed buffered flush holding only metrics errorHandler sent', done => {
-      const state = createResendingClient({ maxBufferSize: 1000, bufferFlushInterval: 10 });
-      const restoreSend = failEverySend(state.client);
-      state.client.increment('app.metric');
+    /**
+     * Takes the client's socket away, so every send fails as one with no socket.
+     * @param {Client} client - the client whose socket is removed
+     * @returns {Function} puts the socket back
+     */
+    const removeSocket = client => {
+      const socket = client.socket;
+      client.socket = null;
+      return () => {
+        client.socket = socket;
+      };
+    };
+
+    /**
+     * Waits for the failures to settle, puts the socket's sends back, closes
+     * the client, and calls back with what errorHandler and the console saw.
+     * @param {Object} state - from createResendingClient
+     * @param {Function} restoreSends - undoes failEverySend or removeSocket
+     * @param {number} wait - how long to let failures arrive, in ms
+     * @param {Function} callback - given the errorHandler error messages
+     * @returns {void}
+     */
+    const settleAndClose = (state, restoreSends, wait, callback) => {
       setTimeout(() => {
         console.error = originalConsoleError;
-        restoreSend();
-        state.client.close(() => {
-          assert.strictEqual(state.handlerErrors.length, 1,
-            `errorHandler should see only the app metric's flush, saw ${state.handlerErrors.length}`);
+        restoreSends();
+        state.client.close(() => callback(state.handlerErrors.map(err => err.message)));
+      }, wait);
+    };
+
+    [
+      { name: 'a transport that keeps failing', failure: 'agent down', breakSends: failEverySend },
+      { name: 'a missing socket', failure: 'Socket not created properly', breakSends: removeSocket }
+    ].forEach(({ name, failure, breakSends }) => {
+      it(`should log a failed buffered flush holding only metrics errorHandler sent, with ${name}`, done => {
+        const state = createResendingClient({ maxBufferSize: 1000, bufferFlushInterval: 10 });
+        const restoreSends = breakSends(state.client);
+        state.client.increment('app.metric');
+        settleAndClose(state, restoreSends, 200, messages => {
+          assert.strictEqual(messages.length, 1,
+            `errorHandler should see only the app metric's flush, saw ${messages.length}`);
+          const logged = state.logged.filter(msg => msg.includes(failure));
+          assert.strictEqual(logged.length, 1,
+            `the flush of the handler's metric should be logged once, saw ${JSON.stringify(state.logged)}`);
+          done();
+        });
+      });
+
+      it(`should pass a failed flush of app metrics to errorHandler when errorHandler overflows the buffer, with ${name}`, done => {
+        // The handler's metric does not fit beside the app's, so sending it
+        // flushes the app's metric from inside errorHandler.
+        const state = createResendingClient({ maxBufferSize: 30, bufferFlushInterval: 60000 },
+          client => client.increment('handler.metric.long.name'));
+        const socket = state.client.socket;
+        const restoreSends = breakSends(state.client);
+        state.client.increment('app.metric');
+        socket.emit('error', new Error('socket trouble'));
+        settleAndClose(state, restoreSends, 50, messages => {
+          assert.strictEqual(messages.length, 2, 'errorHandler should see the socket error and the app ' +
+            `metric's flush, saw ${JSON.stringify(messages)}`);
+          assert.ok(messages[1].includes(failure), messages[1]);
+          done();
+        });
+      });
+    });
+
+    [0, 1000].forEach(maxBufferSize => {
+      const mode = maxBufferSize ? 'buffered' : 'unbuffered';
+
+      it(`should log a failed aggregation flush holding only metrics errorHandler sent, ${mode}`, done => {
+        const state = createResendingClient({
+          maxBufferSize, bufferFlushInterval: 10, aggregation: { flushInterval: 10 }
+        });
+        const restoreSends = failEverySend(state.client);
+        state.client.increment('app.metric');
+        settleAndClose(state, restoreSends, 200, messages => {
+          assert.strictEqual(messages.length, 1,
+            `errorHandler should see only the app metric's flush, saw ${messages.length}`);
           const logged = state.logged.filter(msg => msg.includes('agent down'));
           assert.strictEqual(logged.length, 1,
             `the flush of the handler's metric should be logged once, saw ${JSON.stringify(state.logged)}`);
           done();
         });
-      }, 200);
-    });
+      });
 
-    it('should pass a failed flush of app metrics to errorHandler when errorHandler overflows the buffer', done => {
-      // The handler's metric does not fit beside the app's, so sending it
-      // flushes the app's metric from inside errorHandler.
-      const state = createResendingClient({ maxBufferSize: 30, bufferFlushInterval: 60000 },
-        client => client.increment('handler.metric.long.name'));
-      const restoreSend = failEverySend(state.client);
-      state.client.increment('app.metric');
-      state.client.socket.emit('error', new Error('socket trouble'));
-      setTimeout(() => {
-        console.error = originalConsoleError;
-        restoreSend();
-        state.client.close(() => {
-          const messages = state.handlerErrors.map(err => err.message);
+      it(`should pass a failed aggregation flush of app metrics to errorHandler when errorHandler flushes, ${mode}`, done => {
+        const state = createResendingClient({
+          maxBufferSize, bufferFlushInterval: 60000, aggregation: { flushInterval: 60000 }
+        }, client => client.flush());
+        const restoreSends = failEverySend(state.client);
+        state.client.increment('app.metric');
+        state.client.socket.emit('error', new Error('socket trouble'));
+        settleAndClose(state, restoreSends, 50, messages => {
           assert.strictEqual(messages.length, 2, 'errorHandler should see the socket error and the app ' +
             `metric's flush, saw ${JSON.stringify(messages)}`);
           assert.ok(messages[1].includes('agent down'), messages[1]);
           done();
         });
-      }, 50);
+      });
     });
 
     it('should log a failed metric sent from errorHandler rather than pass it back to errorHandler', done => {

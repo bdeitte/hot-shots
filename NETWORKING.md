@@ -52,12 +52,15 @@ Every send converges on sendMessage. It:
 
 A failure goes to the send's callback, else errorHandler, else console.error plus an
 'error' emit on the socket. A send that found no socket is only logged. So is a send made
-inside an errorHandler call (helpers.isInErrorHandler) with no callback of its own, so a
-handler that sends a metric on every failure cannot loop. A buffered flush is judged by
-what it holds rather than where it runs: enqueue marks the shared buffer when it takes a
-metric sent outside an errorHandler (hasMetricSentOutsideErrorHandler), and a flush without
-that mark is only logged. An interval flush of the handler's metrics is therefore logged,
-and a flush the handler overflows still reaches errorHandler. When a failure goes to the
+inside an errorHandler call with no callback of its own, so a handler that sends a metric
+on every failure cannot loop. The buffer and the aggregator send metrics later than they
+were sent, so each judges a flush by what it holds rather than where it runs: enqueue and
+Aggregator.record mark a buffer or context that takes a metric sent outside an
+errorHandler, and the flush sends inside helpers.withSendOrigin with that origin.
+callErrorHandler runs the handler the same way. Every check, early refusals in
+failSendLater included, reads helpers.isSendFromErrorHandler. An interval flush of the
+handler's metrics is therefore logged, and app metrics a handler flushes, or overflows the
+buffer with, still reach errorHandler. When a failure goes to the
 console, a run of queue-full refusals (QUEUE_FULL_CODES) logs only the first. The rest are
 counted, and one summary line is logged when a send next succeeds or the client closes,
 so a stalled peer does not log a line per metric. A parent and its children share one run
