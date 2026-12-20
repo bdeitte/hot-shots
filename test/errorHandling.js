@@ -627,6 +627,20 @@ describe('#errorHandling', () => {
       });
     });
 
+    it('should log a failed array of metrics sent from errorHandler rather than pass it back', done => {
+      const state = createResendingClient({}, client => {
+        client.increment(['first.from.handler', 'second.from.handler']);
+      });
+      sendAfterClose(state, () => {
+        assert.strictEqual(state.handlerErrors.length, 1,
+          `errorHandler should see only the failed send after close, saw ${state.handlerErrors.length}`);
+        const logged = state.logged.filter(msg => msg.includes('Not running'));
+        assert.strictEqual(logged.length, 1,
+          `the handler's failed array send should be logged once, saw ${JSON.stringify(state.logged)}`);
+        done();
+      });
+    });
+
     it('should still give a metric errorHandler sends with a callback its failure', done => {
       const callbackErrors = [];
       const state = createResendingClient({}, client => {
