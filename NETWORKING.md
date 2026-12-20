@@ -51,8 +51,10 @@ Every send converges on sendMessage. It:
   socket replacement
 
 A failure goes to the send's callback, else errorHandler, else console.error plus an
-'error' emit on the socket. A send that found no socket is only logged. On that last path,
-a run of queue-full refusals (QUEUE_FULL_CODES) logs and emits only the first. The rest are
+'error' emit on the socket. A send that found no socket is only logged. So is a send made
+inside an errorHandler call (helpers.isInErrorHandler) with no callback of its own, so a
+handler that sends a metric on every failure cannot loop. When a failure goes to the
+console, a run of queue-full refusals (QUEUE_FULL_CODES) logs only the first. The rest are
 counted, and one summary line is logged when a send next succeeds, so a stalled peer does
 not log a line per metric.
 
@@ -62,7 +64,7 @@ These hold for every transport and explain most of the non-obvious code.
 
 | Invariant | Why |
 |---|---|
-| A send failure never calls back on the send's own stack frame (failLater) | The documented errorHandler pattern emits a metric when a send fails. Against an always-failing path, an inline callback recurses until RangeError. dgram and net errors already arrive on a later tick. Transport refusals, unix-dgram's synchronous callback, and sends Client refuses before reaching a transport (failSendLater) all go through failLater |
+| A send failure never calls back on the send's own stack frame (failLater) | A callback that sends a metric when a send fails would otherwise recurse until RangeError against an always-failing path. dgram and net errors already arrive on a later tick. Transport refusals, unix-dgram's synchronous callback, and sends Client refuses before reaching a transport (failSendLater) all go through failLater |
 | Every queued send is called back exactly once | close() waits for messagesInFlight to reach 0, and a lost callback hangs it |
 | A user callback that throws never escapes a fan-out (invokeCallback) | It would abandon the rest of the batch, or the close itself |
 | Every transport caps its in-memory queue | A gone peer would otherwise grow it without bound. See the Queue cap row in [Transport comparison](#transport-comparison) |

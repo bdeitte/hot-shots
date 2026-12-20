@@ -1308,7 +1308,7 @@ describe('#udpDns', () => {
       });
     });
 
-    it('does not recurse without bound when a resending errorHandler meets a throwing lookup', done => {
+    it('does not recurse without bound when a resending send callback meets a throwing lookup', done => {
       server = createServer(udpServerType, opts => {
         dns.lookup = () => {
           throw new Error('ERR_INVALID_ARG_TYPE: host must be a string');
@@ -1322,25 +1322,29 @@ describe('#udpDns', () => {
         const state = { calls: 0, maxDepth: 0 };
         statsd = createHotShotsClient(Object.assign(opts, {
           host: 'localhost',
-          cacheDns: true,
-          // The documented "emit a metric on send failure" pattern. Before the
-          // failure paths were deferred, this re-entered the throwing lookup on
-          // the same stack frame and grew the stack until the process wedged.
-          errorHandler: () => {
-            state.calls++;
-            state.maxDepth = Math.max(state.maxDepth, new Error().stack.split('\n').length);
-            if (state.calls < 200) {
-              statsd.increment('resend');
-              return;
-            }
-            Error.stackTraceLimit = originalStackLimit;
-            assert.ok(state.maxDepth < 100,
-              `each failure should land on a fresh tick, but the stack grew to ${state.maxDepth} frames`);
-            done();
-          }
+          cacheDns: true
         }), 'client');
 
-        statsd.increment('first');
+        // Sends again on every failure. Before the failure paths were deferred,
+        // this re-entered the throwing lookup on the same stack frame and grew
+        // the stack until the process wedged.
+        const onSent = err => {
+          if (!err) {
+            done(new Error('every send should fail against a throwing lookup'));
+            return;
+          }
+          state.calls++;
+          state.maxDepth = Math.max(state.maxDepth, new Error().stack.split('\n').length);
+          if (state.calls < 200) {
+            statsd.increment('resend', 1, 1, [], onSent);
+            return;
+          }
+          Error.stackTraceLimit = originalStackLimit;
+          assert.ok(state.maxDepth < 100,
+            `each failure should land on a fresh tick, but the stack grew to ${state.maxDepth} frames`);
+          done();
+        };
+        statsd.increment('first', 1, 1, [], onSent);
       });
     });
   });
@@ -1830,15 +1834,10 @@ describe('#udpDns', () => {
         const logged = [];
         console.error = msg => logged.push(String(msg));
 
-        // A bounded stand-in for the documented "emit a metric on send failure"
-        // errorHandler pattern: an errorHandler that resends unconditionally,
-        // forever, on every single failure (including failures caused by its
-        // own resend) cannot be driven to completion by any library-side fix -
-        // it is a caller-side retry storm, not a defect this task can cure.
-        // This caps the resends the same way the pending-queue resendBudget
-        // tests above do, while still exercising exactly the
-        // reported shape: no per-send callbacks anywhere, only errorHandler,
-        // against a lookup that never resolves.
+        // An errorHandler that sends a metric on every failure, with no per-send
+        // callbacks, against a lookup that never resolves. The budget only keeps
+        // the test from looping should a failure of the handler's own send ever
+        // reach the handler again.
         const resendBudget = 20;
         const state = { errorHandlerCalls: 0 };
 
@@ -1866,8 +1865,8 @@ describe('#udpDns', () => {
             const forced = logged.filter(msg => msg.includes('could not clear out messages in flight'));
             assert.strictEqual(forced.length, 0,
               'a resending errorHandler must not spuriously trip the force-close path');
-            assert.ok(state.errorHandlerCalls > 3,
-              'the resend chain should have run beyond the 3 original sends');
+            assert.strictEqual(state.errorHandlerCalls, 3,
+              'errorHandler should get each original send, and not the failures of its own sends');
             done();
           });
         });

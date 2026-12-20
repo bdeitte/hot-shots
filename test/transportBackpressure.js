@@ -464,9 +464,9 @@ describe('#transportBackpressure', () => {
 
   describe('synchronous failure paths do not recurse', () => {
     /**
-     * Drives a client whose sends always fail with an errorHandler that resends,
-     * and asserts the stack stays flat instead of growing per resend.
-     * @param {Object} opts - createHotShotsClient options, minus errorHandler
+     * Drives a client whose sends always fail with a send callback that sends
+     * again, and asserts the stack stays flat instead of growing per resend.
+     * @param {Object} opts - createHotShotsClient options
      * @param {Function} breakClient - puts the client into its always-fails state
      * @param {Function} done - mocha callback
      * @returns {void}
@@ -477,30 +477,33 @@ describe('#transportBackpressure', () => {
       Error.stackTraceLimit = Infinity;
 
       const state = { calls: 0, maxDepth: 0 };
-      const client = createHotShotsClient(Object.assign({}, opts, {
-        // The documented "emit a metric on send failure" pattern. Against an
-        // always-fails path this has no terminating condition, so each failure
-        // must land on a fresh tick.
-        errorHandler: () => {
-          state.calls++;
-          state.maxDepth = Math.max(state.maxDepth, new Error().stack.split('\n').length);
-          if (state.calls < 2000) {
-            client.increment('resend');
-            return;
-          }
-          Error.stackTraceLimit = originalStackLimit;
-          assert.ok(state.maxDepth < 100,
-            `failures must not stack: reached ${state.maxDepth} frames after ${state.calls} resends`);
-          // close() works here even though breakClient destroyed the socket
-          // directly: the transport emulates the 'close' event its already-
-          // destroyed socket will not re-emit.
-          statsd = null;
-          client.close(() => done());
-        }
-      }), 'client');
+      const client = createHotShotsClient(opts, 'client');
       statsd = client;
 
-      breakClient(client, () => client.increment('first'));
+      // Against an always-fails path this has no terminating condition, so each
+      // failure must land on a fresh tick.
+      const onSent = err => {
+        if (!err) {
+          done(new Error('every send should fail'));
+          return;
+        }
+        state.calls++;
+        state.maxDepth = Math.max(state.maxDepth, new Error().stack.split('\n').length);
+        if (state.calls < 2000) {
+          client.increment('resend', 1, 1, [], onSent);
+          return;
+        }
+        Error.stackTraceLimit = originalStackLimit;
+        assert.ok(state.maxDepth < 100,
+          `failures must not stack: reached ${state.maxDepth} frames after ${state.calls} resends`);
+        // close() works here even though breakClient destroyed the socket
+        // directly: the transport emulates the 'close' event its already-
+        // destroyed socket will not re-emit.
+        statsd = null;
+        client.close(() => done());
+      };
+
+      breakClient(client, () => client.increment('first', 1, 1, [], onSent));
     };
 
     it('tcp: a destroyed socket', done => {

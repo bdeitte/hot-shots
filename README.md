@@ -417,7 +417,7 @@ If the optional callback is not given, an error is thrown in some cases and a co
 
 For broad error coverage, specify an `errorHandler` in your root client. It catches errors in socket setup, sending of messages, and closing of the socket.
 
-An `errorHandler` that unconditionally sends a metric on every call has no terminating condition: that send can itself fail, invoking the handler again. Send failures are always delivered on a later tick, so the stack does not grow. The loop still continues against a transport that always fails. Every error the handler receives starts a loop of its own, including each failed metric the application sends, so loops pile up and the work grows for as long as sends keep failing. After `close()` it keeps scheduling work on the event loop, which holds open a process that would otherwise exit. Guard such a handler with a re-entrancy flag or a counter.
+A metric sent from inside an `errorHandler` whose send fails is logged with `console.error` rather than passed back to `errorHandler`, unless that send has its own callback. An `errorHandler` that sends a metric on every failure therefore cannot loop, whether the transport keeps failing or the client is closed.
 
 In TypeScript, the error given to an `errorHandler` or a send callback is typed as `SendError`, an `Error` carrying the optional `code` and `hotShotsCode` properties, so both can be read without a cast.
 

@@ -1,5 +1,6 @@
 const assert = require('assert');
 const constants = require('../lib/constants');
+const dns = require('dns');
 const process = require('process');
 const path = require('path');
 const helpers = require('./helpers/helpers.js');
@@ -544,6 +545,98 @@ describe('#errorHandling', () => {
             `the throw should be reported once with console.error, saw ${JSON.stringify(logged)}`);
           done();
         });
+      });
+    });
+  });
+
+  describe('an errorHandler that sends a metric on every failure', () => {
+    const originalConsoleError = console.error;
+
+    afterEach(() => {
+      console.error = originalConsoleError;
+      sinon.restore();
+    });
+
+    /**
+     * Builds a udp client whose errorHandler sends a metric each time it runs,
+     * and records what reaches errorHandler and console.error. The resends are
+     * capped so that a loop still ends.
+     * @param {Object} opts - client options added to the defaults
+     * @param {Function} [resend] - sends the handler's metric, given the client
+     * @returns {Object} the client, the errors errorHandler got, and the console lines
+     */
+    const createResendingClient = (opts, resend) => {
+      const state = { handlerErrors: [], logged: [] };
+      console.error = msg => state.logged.push(String(msg));
+      state.client = createHotShotsClient(Object.assign({
+        host: '127.0.0.1',
+        port: 8125,
+        errorHandler(err) {
+          state.handlerErrors.push(err);
+          if (state.handlerErrors.length < 50) {
+            (resend || (client => client.increment('from.handler')))(state.client);
+          }
+        }
+      }, opts), 'client');
+      return state;
+    };
+
+    /**
+     * Closes the client, sends one metric, and calls back once the failures
+     * that send causes have had time to arrive.
+     * @param {Object} state - from createResendingClient
+     * @param {Function} callback - called after the failures have settled
+     * @returns {void}
+     */
+    const sendAfterClose = (state, callback) => {
+      state.client.close(() => {
+        state.client.increment('after.close');
+        setTimeout(() => {
+          console.error = originalConsoleError;
+          callback();
+        }, 50);
+      });
+    };
+
+    it('should log a failed metric sent from errorHandler rather than pass it back to errorHandler', done => {
+      const state = createResendingClient({});
+      sendAfterClose(state, () => {
+        assert.strictEqual(state.handlerErrors.length, 1,
+          `errorHandler should see only the failed send after close, saw ${state.handlerErrors.length}`);
+        const logged = state.logged.filter(msg => msg.includes('Not running'));
+        assert.strictEqual(logged.length, 1,
+          `the handler's failed send should be logged once, saw ${JSON.stringify(state.logged)}`);
+        done();
+      });
+    });
+
+    it('should log a metric errorHandler sends to a closed cacheDns client rather than pass it back', done => {
+      sinon.stub(dns, 'lookup').callsFake((host, options, callback) => {
+        (typeof options === 'function' ? options : callback)(null, '127.0.0.1', 4);
+      });
+      const state = createResendingClient({ host: 'statsd.example', cacheDns: true });
+      sendAfterClose(state, () => {
+        assert.strictEqual(state.handlerErrors.length, 1,
+          `errorHandler should see only the refused send after close, saw ${state.handlerErrors.length}`);
+        assert.strictEqual(state.handlerErrors[0].code, constants.DNS_CLOSED_CODE);
+        const logged = state.logged.filter(msg => msg.includes('no longer accepted'));
+        assert.strictEqual(logged.length, 1,
+          `the handler's refused send should be logged once, saw ${JSON.stringify(state.logged)}`);
+        done();
+      });
+    });
+
+    it('should still give a metric errorHandler sends with a callback its failure', done => {
+      const callbackErrors = [];
+      const state = createResendingClient({}, client => {
+        client.increment('from.handler', 1, 1, [], err => callbackErrors.push(err));
+      });
+      sendAfterClose(state, () => {
+        assert.strictEqual(state.handlerErrors.length, 1);
+        assert.strictEqual(callbackErrors.length, 1, 'the handler\'s send should call back once');
+        assert.ok(callbackErrors[0] && callbackErrors[0].message.includes('Not running'),
+          `the callback should get the send failure, got ${callbackErrors[0]}`);
+        done();
       });
     });
   });
