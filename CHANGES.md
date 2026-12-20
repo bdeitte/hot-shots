@@ -3,7 +3,7 @@ CHANGELOG
 
 ## Unreleased
 
-* [@bdeitte](https://github.com/bdeitte) BREAKING: Default the `tcp` host to `127.0.0.1` instead of `localhost` when none is given ([#185](https://github.com/bdeitte/hot-shots/issues/185)). A `tcp` client with no `host` whose agent listens on `::1` only must now pass `host` explicitly. TCP also tries every resolved address family for an explicit hostname ([#222](https://github.com/bdeitte/hot-shots/issues/222))
+* [@bdeitte](https://github.com/bdeitte) BREAKING: Default the `tcp` host to `127.0.0.1` instead of `localhost` when none is given, matching UDP and skipping a DNS lookup on each connect ([#185](https://github.com/bdeitte/hot-shots/issues/185)). A `tcp` client with no `host` whose agent listens on `::1` only must now pass `host` explicitly
 * [@bdeitte](https://github.com/bdeitte) Improve `cacheDns`: concurrent sends share one lookup, a stale address keeps sending while a refresh runs, a failed lookup backs off instead of retrying on every send, and the cold-start queue is bounded at 1000
 * [@bdeitte](https://github.com/bdeitte) A stalled or failed `cacheDns` lookup and a waiting `uds` retry no longer block `close()`, and every queued send's callback fires exactly once
 * [@bdeitte](https://github.com/bdeitte) Bound the memory a stalled receiver can retain. Add `maxPendingWriteBytes` (default 1 MiB) to cap unflushed `tcp` and `stream` bytes, and cap `uds` sends waiting on a retry backoff at 1000. With no callback or `errorHandler`, a run of these refusals is logged to the console once, with a count of the rest when sends recover or the client closes

@@ -136,11 +136,10 @@ flowchart TD
 
 One persistent, keep-alive, unref'd net connection. Messages are newline-terminated.
 
-With no host, it connects to 127.0.0.1 rather than localhost. That skips a DNS lookup, and
-avoids resolving to ::1 and missing an agent bound only to IPv4. Pass host: '::1' to reach an
-IPv6 agent. For an explicit hostname, hot-shots sets autoSelectFamily so the connect tries
-every resolved address family. Node 20+ does this by default, and setting it keeps the
-behavior under --no-network-family-autoselection.
+With no host, it connects to 127.0.0.1 rather than localhost, the same address UDP uses. That
+skips a DNS lookup and a try at ::1 on each connect. Pass host: '::1' to reach an agent bound
+only to IPv6. For a hostname, Node 20+ tries every resolved address family unless the process
+turns that off, such as with --no-network-family-autoselection.
 
 ```mermaid
 flowchart TD

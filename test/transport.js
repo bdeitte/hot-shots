@@ -297,10 +297,9 @@ describe('#transportExtended', () => {
   });
 
   it('should reach an IPv4-only agent over TCP when no host is given', done => {
-    // On stock Node 20+ this passes with or without the fix, because localhost
-    // may resolve IPv4-first and autoSelectFamily is on by default. It still
-    // guards the no-host default for setups where neither holds, such as an
-    // IPv6-first resolver under --no-network-family-autoselection.
+    // The lookup-count test above is what guards the 127.0.0.1 default. This
+    // one checks delivery end to end. On stock Node 20+ it would also pass with
+    // localhost, since Node tries every resolved address family by default.
     const tcpServer = net.createServer(socket => {
       socket.setEncoding('ascii');
       socket.on('data', data => {
