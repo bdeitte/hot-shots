@@ -598,6 +598,60 @@ describe('#errorHandling', () => {
       });
     };
 
+    /**
+     * Makes every send on the client's socket fail on a later tick, as a
+     * transport that keeps failing does.
+     * @param {Client} client - the client whose sends fail
+     * @returns {Function} puts the socket's own send back
+     */
+    const failEverySend = client => {
+      const socket = client.socket;
+      const realSend = socket.send;
+      socket.send = (buf, callback) => setImmediate(() => callback(new Error('agent down')));
+      return () => {
+        socket.send = realSend;
+      };
+    };
+
+    it('should log a failed buffered flush holding only metrics errorHandler sent', done => {
+      const state = createResendingClient({ maxBufferSize: 1000, bufferFlushInterval: 10 });
+      const restoreSend = failEverySend(state.client);
+      state.client.increment('app.metric');
+      setTimeout(() => {
+        console.error = originalConsoleError;
+        restoreSend();
+        state.client.close(() => {
+          assert.strictEqual(state.handlerErrors.length, 1,
+            `errorHandler should see only the app metric's flush, saw ${state.handlerErrors.length}`);
+          const logged = state.logged.filter(msg => msg.includes('agent down'));
+          assert.strictEqual(logged.length, 1,
+            `the flush of the handler's metric should be logged once, saw ${JSON.stringify(state.logged)}`);
+          done();
+        });
+      }, 200);
+    });
+
+    it('should pass a failed flush of app metrics to errorHandler when errorHandler overflows the buffer', done => {
+      // The handler's metric does not fit beside the app's, so sending it
+      // flushes the app's metric from inside errorHandler.
+      const state = createResendingClient({ maxBufferSize: 30, bufferFlushInterval: 60000 },
+        client => client.increment('handler.metric.long.name'));
+      const restoreSend = failEverySend(state.client);
+      state.client.increment('app.metric');
+      state.client.socket.emit('error', new Error('socket trouble'));
+      setTimeout(() => {
+        console.error = originalConsoleError;
+        restoreSend();
+        state.client.close(() => {
+          const messages = state.handlerErrors.map(err => err.message);
+          assert.strictEqual(messages.length, 2, 'errorHandler should see the socket error and the app ' +
+            `metric's flush, saw ${JSON.stringify(messages)}`);
+          assert.ok(messages[1].includes('agent down'), messages[1]);
+          done();
+        });
+      }, 50);
+    });
+
     it('should log a failed metric sent from errorHandler rather than pass it back to errorHandler', done => {
       const state = createResendingClient({});
       sendAfterClose(state, () => {

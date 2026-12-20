@@ -418,7 +418,7 @@ If the optional callback is not given, an error is thrown in some cases and a co
 
 For broad error coverage, specify an `errorHandler` in your root client. It catches errors in socket setup, sending of messages, and closing of the socket.
 
-A metric sent from inside an `errorHandler` whose send fails is logged with `console.error` rather than passed back to `errorHandler`, unless that send has its own callback. An `errorHandler` that sends a metric on every failure therefore cannot loop, whether the transport keeps failing or the client is closed. In buffered mode the handler's metric is sent with a later flush, outside the handler, so a failure of that flush reaches `errorHandler` as usual, at most once per flush.
+A metric sent from inside an `errorHandler` whose send fails is logged with `console.error` rather than passed back to `errorHandler`, unless that send has its own callback. In buffered mode this applies to a flush that holds only metrics sent from inside `errorHandler`, whenever the flush runs. A flush that also holds other metrics reports its failure to `errorHandler` as usual, even one that runs inside the handler because the handler's metric filled the buffer. An `errorHandler` that sends a metric on every failure therefore cannot loop, whether the transport keeps failing or the client is closed.
 
 In TypeScript, the error given to an `errorHandler` or a send callback is typed as `SendError`, an `Error` carrying the optional `code` and `hotShotsCode` properties, so both can be read without a cast.
 
