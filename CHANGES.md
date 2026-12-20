@@ -1,7 +1,7 @@
 CHANGELOG
 =========
 
-## Unreleased
+## 19.0.0 (2026-12-19)
 
 * [@bdeitte](https://github.com/bdeitte) BREAKING: Support assigning or clearing `errorHandler` after construction. Socket errors, telemetry errors and child clients follow the change, and a child client without its own `errorHandler` now uses its parent's current handler instead of a copy taken at creation
 * [@bdeitte](https://github.com/bdeitte) Eliminate per-packet DNS lookups on UDP. A client with no `host` now makes no `dns.lookup` calls, and a `cacheDns` client no longer repeats its lookup on every packet, so neither creates the APM spans those lookups generate ([DataDog/dd-trace-js#2984](https://github.com/DataDog/dd-trace-js/issues/2984)). `cacheDns` lookups are also pinned to the socket's address family, so a `udp4` client whose hostname resolves to `::1` first still reaches an IPv4 agent
