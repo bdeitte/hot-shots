@@ -260,6 +260,31 @@ describe('#typescript', function () {
     );
   });
 
+  // unix-dgram reports numeric codes: 1 for congestion, and negative errnos.
+  it('should compile a SendError handler matching a numeric uds error code', () => {
+    compileTs(
+      {
+        compilerOptions: {
+          target: 'es2020',
+          module: 'NodeNext',
+          moduleResolution: 'NodeNext',
+          strict: true,
+          noEmit: true,
+        },
+      },
+      [
+        'import { SendError, StatsD } from \'hot-shots\';',
+        'const handler = (err: SendError): void => {',
+        '  if (err.code === 1) {',
+        '    console.error(\'uds receiver congested\');',
+        '  }',
+        '};',
+        'const client = new StatsD({ mock: true, errorHandler: handler });',
+        'client.close();',
+      ].join('\n')
+    );
+  });
+
   // Widening errorHandler and StatsCb from Error to SendError must stay
   // backwards compatible: a handler a caller already declared with plain Error
   // is still assignable, since parameters are contravariant.
