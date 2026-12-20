@@ -51,9 +51,10 @@ Every send converges on sendMessage. It:
   socket replacement
 
 A failure goes to the send's callback, else errorHandler, else console.error plus an
-'error' emit on the socket. On that last path, a run of queue-full refusals
-(QUEUE_FULL_CODES) logs and emits only the first. The rest are counted, and one summary
-line is logged when a send next succeeds, so a stalled peer does not log a line per metric.
+'error' emit on the socket. A send that found no socket is only logged. On that last path,
+a run of queue-full refusals (QUEUE_FULL_CODES) logs and emits only the first. The rest are
+counted, and one summary line is logged when a send next succeeds, so a stalled peer does
+not log a line per metric.
 
 ## Invariants
 
@@ -76,10 +77,12 @@ The host picks the socket type unless udpSocketOptions.type is set: an IPv6 lite
 udp6, and anything else (an IPv4 literal, a hostname, or no host) gives udp4. Lookups are
 pinned to the socket's family. dgram passes the family on each per-packet lookup, and the
 cacheDns path passes it itself. A resolver that answers localhost with ::1 therefore cannot
-hand a udp4 socket an address that fails every send with EINVAL. hot-shots also installs a
-lookup that answers IP literals itself, so APM tools do not record a DNS span per packet. A
-caller-supplied udpSocketOptions.lookup is kept, with its failures tagged
-HOTSHOTS_DNS_LOOKUP_FAILED like hot-shots' own.
+hand a udp4 socket an address that fails every send with EINVAL. Unless
+udpSocketOptions.lookup is given, hot-shots installs a socket lookup that answers IP
+literals itself, so APM tools do not record a DNS span per packet. A caller-supplied lookup
+is used by the socket instead, with its failures tagged HOTSHOTS_DNS_LOOKUP_FAILED. The
+cacheDns path resolves the hostname with dns.lookup directly, so with cacheDns a caller's
+lookup only sees the resolved address.
 
 Without cacheDns, a hostname costs a dns.lookup per packet. With cacheDns (cacheDnsTtl,
 default 60000 ms), this sits in front of the socket:
@@ -233,10 +236,10 @@ send, not sends retrying at once, so at most UDS_MAX_PENDING_RETRIES (1000) can 
 that the oldest is dropped with HOTSHOTS_UDS_RETRY_QUEUE_FULL. close() abandons the waiting
 retries with HOTSHOTS_UDS_RETRY_CANCELLED.
 
-Retry and replacement are separate. Retry fires on congestion. Replacement fires on
-constants.udsErrors(), which lists negative numeric errnos, since unix-dgram puts the raw
-errno on err.code. The list is empty outside Linux and macOS, so there is no replacement
-on other platforms. replaceSocketNow runs only after socket.send() returns, because
+Retry and replacement are separate. Retry fires on congestion or an EAGAIN code.
+Replacement fires on constants.udsErrors(), which lists negative numeric errnos, since
+unix-dgram puts the raw errno on err.code. The list is empty outside Linux and macOS, so
+there is no replacement on other platforms. replaceSocketNow runs only after socket.send() returns, because
 unix-dgram must not be closed inside its own send callback.
 
 close() emits the 'close' event unix-dgram never does. unref() throws, and the socket holds
@@ -268,8 +271,9 @@ and close() behave as they do on a real transport.
 | Default maxBufferSize | 0 | 0 | 8192 (also the max) | 0 | 0 |
 | DNS | per packet, or cached with cacheDns | at each connect, none for an IP literal or no host | n/a | n/a | n/a |
 | Queue cap | cacheDns lookup queue, 1000 | maxPendingWriteBytes for a turn | waiting retries, 1000 | maxPendingWriteBytes for a turn | none |
-| Retries | none | none | congestion, per udsRetryOptions | none | none |
-| Socket replaced on error, recreated if missing | no | yes | yes | no | no |
+| Retries | none | none | congestion / EAGAIN, per udsRetryOptions | none | none |
+| Socket replaced on error | no | yes | Linux and macOS only | no | no |
+| Socket recreated if missing | no | yes | yes | no | no |
 | unref() | works | works | throws | throws | no-op |
 | Delivery guarantee | none | TCP-level only | none | stream-dependent | n/a |
 
