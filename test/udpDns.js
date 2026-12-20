@@ -626,6 +626,7 @@ describe('#udpDns', () => {
 
         assert.strictEqual(errors.length, 1, 'refresh failure should reach errorHandler once');
         assert.ok(errors[0].message.includes('refresh boom'));
+        assert.strictEqual(errors[0].hotShotsCode, constants.DNS_LOOKUP_FAILED_CODE);
         done();
       });
     });
@@ -1011,12 +1012,12 @@ describe('#udpDns', () => {
           callback(null, '1.1.1.1');
         };
 
+        const errors = [];
         statsd = createHotShotsClient(Object.assign(opts, {
           host: 'localhost',
           cacheDns: true,
           cacheDnsTtl: cacheDnsTtl,
-          // eslint-disable-next-line no-empty-function
-          errorHandler: () => {}
+          errorHandler: err => errors.push(err)
         }), 'client');
 
         // eslint-disable-next-line no-empty-function
@@ -1030,6 +1031,8 @@ describe('#udpDns', () => {
         // eslint-disable-next-line no-empty-function
         statsd.send('a', {}, () => {});
         assert.strictEqual(lookupCount, 2, 'stale send should trigger exactly one refresh attempt');
+        assert.strictEqual(errors.length, 1, 'the thrown refresh failure should reach errorHandler');
+        assert.strictEqual(errors[0].hotShotsCode, constants.DNS_LOOKUP_FAILED_CODE);
 
         // Still within the cooldown earned by the synchronous-throw catch block:
         // no further lookups.

@@ -111,8 +111,9 @@ flowchart TD
   hotShotsCode.
 - Warm: a send past the TTL goes out on the cached address and starts one background
   refresh. A failed refresh keeps the old address. It has no send callback to report to, so
-  it is emitted as 'error' on the socket once per failure streak, and also logged when no
-  user 'error' listener is attached.
+  it is emitted as 'error' on the socket once per failure streak, carrying
+  HOTSHOTS_DNS_LOOKUP_FAILED on hotShotsCode, and also logged when no user 'error' listener
+  is attached.
 - Cooldown: after a failed lookup, the next one waits 1 s, doubling per consecutive failure
   up to 5 s (DNS_COOLDOWN_BASE_MS, DNS_COOLDOWN_MAX_MS). A success resets it. Without it, a
   fast-failing resolver means one lookup per send again. Only a send starts a lookup, so on
@@ -345,7 +346,7 @@ two marked below, where code keeps the resolver's own code, such as ENOTFOUND.
 |---|---|---|---|
 | HOTSHOTS_DNS_QUEUE_FULL | udp (cacheDns) | 1000 sends already queued behind a lookup; oldest dropped | queue |
 | HOTSHOTS_DNS_COOLDOWN (code stays the resolver's) | udp (cacheDns) | a recent lookup failed and the next attempt is not due yet | queue |
-| HOTSHOTS_DNS_LOOKUP_FAILED (code stays the resolver's) | udp | the lookup failed, cold cacheDns or per packet. Also set on a send refused because this.dnsError is set, which telemetry does not count | writer |
+| HOTSHOTS_DNS_LOOKUP_FAILED (code stays the resolver's) | udp | the lookup failed: a cold or refreshing cacheDns lookup, or a per-packet one. Also set on a send refused because this.dnsError is set, which telemetry does not count | writer |
 | HOTSHOTS_DNS_CANCELLED | udp (cacheDns) | queued behind a lookup, cancelled by close() | queue |
 | HOTSHOTS_DNS_CLOSED | udp (cacheDns) | send arrived after close() latched the queue shut | queue |
 | HOTSHOTS_UDS_RETRY_CANCELLED | uds | a retry was waiting out its backoff when close() ran | queue |

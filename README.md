@@ -106,7 +106,8 @@ Parameters (specified as one object passed into hot-shots):
   failed also keeps the resolver's code and carries `hotShotsCode` set to
   `HOTSHOTS_DNS_LOOKUP_FAILED`. Neither stops `close()` from closing the socket. A
   successful lookup resets the streak. A failed refresh is reported once per
-  failure streak via `errorHandler`, or `console.error` if none is set.
+  failure streak via `errorHandler`, or `console.error` if none is set, with
+  `hotShotsCode` set to `HOTSHOTS_DNS_LOOKUP_FAILED`.
   hot-shots pins lookups to the socket's address family, so a `udp4` client
   never resolves a hostname to an IPv6 address it cannot send to. Without
   `cacheDns`, a hostname `host` is looked up before every packet, and each lookup
