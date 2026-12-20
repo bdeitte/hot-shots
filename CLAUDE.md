@@ -11,6 +11,7 @@ hot-shots is a Node.js client library for StatsD, DogStatsD (Datadog), and Teleg
 ### Core Components
 - **lib/statsd.js**: Main Client class and constructor logic
 - **lib/transport.js**: Protocol implementations (UDP, TCP, UDS, stream)
+- **lib/deferredFailures.js**: Calling back send failures on a later tick (`failLater`), and containing a send callback that throws
 - **lib/statsFunctions.js**: Core metric methods (timing, increment, gauge, etc.)
 - **lib/helpers.js**: Tag formatting, sanitization, and utility functions
 - **lib/clientSocket.js**: Creating a client's socket, and replacing a TCP/UDS socket after a connection error
@@ -251,4 +252,4 @@ After making whatever changes are needed, you must do the following:
 2. Look at README.md and make an update only if needed
 3. Look at types.d.ts and types.d.mts and make an update only if needed
 4. Add the updates to CHANGES.md
-5. If the change touches lib/transport.js, lib/clientSocket.js, the error codes in lib/constants.js, the telemetry drop buckets, or the send, flush or close paths in lib/statsd.js and lib/helpers.js, update NETWORKING.md so it still matches the code. Keep it concise, and remove text that no longer applies rather than adding to it
+5. If the change touches lib/transport.js, lib/deferredFailures.js, lib/clientSocket.js, the error codes in lib/constants.js, the telemetry drop buckets, or the send, flush or close paths in lib/statsd.js and lib/helpers.js, update NETWORKING.md so it still matches the code. Keep it concise, and remove text that no longer applies rather than adding to it
