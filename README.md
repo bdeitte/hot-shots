@@ -24,6 +24,7 @@ hot-shots supports Node 20.x and higher. When using types.d.ts, hot-shots requir
 
 - [Example](#example)
 - [Usage](#usage)
+  - [Transport from environment variables](#transport-from-environment-variables)
   - [StatsD methods](#statsd-methods)
 - [Errors](#errors)
   - [Callback semantics](#callback-semantics)
@@ -89,7 +90,10 @@ Parameters (specified as one object passed into hot-shots):
 * `cacheDns`:    Caches dns lookup to `host` for `cacheDnsTtl`, only used
   when protocol is `udp`, `default: false`. hot-shots pins the lookup to the
   socket's address family, so a `udp4` client never resolves a hostname to an
-  IPv6 address it cannot send to.
+  IPv6 address it cannot send to. Without `cacheDns`, a hostname `host` is looked
+  up before every packet, and each lookup registers as an async operation that
+  APM tools report as a span. When `host` is an IP address or is left unset,
+  hot-shots performs no DNS lookups either way.
 * `cacheDnsTtl`: time-to-live of dns lookups in milliseconds, when `cacheDns` is enabled. `default: 60000`
 * `mock`:        Create a mock StatsD instance, using a mock transport that doesn't create real sockets.
   Stats are not sent to the server but can be read from mockBuffer for testing.  Note that
@@ -111,18 +115,6 @@ Parameters (specified as one object passed into hot-shots):
 * `protocol`: Use `tcp` option for TCP protocol, or `uds` for the Unix Domain Socket protocol or `stream` for the raw stream. Defaults to `udp` otherwise.
 * `path`: Used only when the protocol is `uds`. Defaults to `/var/run/datadog/dsd.socket`.
 * `stream`: Reference to a stream instance. Used only when the protocol is `stream`. Destroying the stream yourself before calling `close()` is supported.
-
-For UDP clients, when `host` is an IP address or is left unset, hot-shots
-performs no DNS lookups regardless of `cacheDns`. With `cacheDns` and a
-hostname, packets go to the cached address without another lookup. Node otherwise routes every packet's destination through `dns.lookup`. That
-call is a no-op for an IP address, but it still registers as an async operation
-that APM tools report as a span.
-
-If no transport options (`host`, `port`, `protocol`, `path`, `stream`) are passed, the transport can be configured from environment variables for parity with the official DogStatsD clients (these are Datadog-agent variables and are ignored for `telegraf` clients):
-* `DD_DOGSTATSD_URL`: A transport URL. `udp://host[:port]` configures UDP (port defaults to 8125), while `unix:///path/to/socket` or `unixgram:///path/to/socket` configures a Unix Domain Socket. The `unixstream://` scheme is not supported.
-* `DD_DOGSTATSD_SOCKET`: A Unix Domain Socket path (used when `DD_DOGSTATSD_URL` is not set, or is set but invalid/unsupported).
-
-Precedence is: explicit transport options > `DD_DOGSTATSD_URL` > `DD_DOGSTATSD_SOCKET` > `DD_AGENT_HOST`/`DD_DOGSTATSD_PORT`.
 * `tcpGracefulErrorHandling`: Used only when the protocol is `tcp`. Boolean indicating whether to handle socket errors gracefully. Defaults to true.
 * `tcpGracefulRestartRateLimit`: Used only when the protocol is `tcp`. Time (ms) between re-creating the socket. Defaults to `1000`.
 * `udsGracefulErrorHandling`: Used only when the protocol is `uds`. Boolean indicating whether to handle socket errors gracefully. Defaults to true.
@@ -141,6 +133,14 @@ Precedence is: explicit transport options > `DD_DOGSTATSD_URL` > `DD_DOGSTATSD_S
 * `containerID`: Manually set the container ID (skips cgroup parsing). Only used in Datadog mode. `default: undefined`
 * `cardinality`: Client-wide default tag cardinality sent as `|card:` one of `none`, `low`, `orchestrator`, `high`. Falls back to the `DD_CARDINALITY` / `DATADOG_CARDINALITY` env var. Only used in Datadog mode. `default: undefined`
 * `aggregation`: Enable client-side aggregation of counts, gauges and sets before sending, reducing packet volume for hot metrics. Pass `true` to enable with defaults, or an object `{ flushInterval, maxContexts }` to configure the flush interval (ms, `default: 2000`) and the max distinct contexts held per flush window (`default: 5000`). `default: false`. See [Client-side aggregation](#client-side-aggregation) for details.
+
+### Transport from environment variables
+
+If no transport options (`host`, `port`, `protocol`, `path`, `stream`) are passed, the transport can be configured from environment variables for parity with the official DogStatsD clients (these are Datadog-agent variables and are ignored for `telegraf` clients):
+* `DD_DOGSTATSD_URL`: A transport URL. `udp://host[:port]` configures UDP (port defaults to 8125), while `unix:///path/to/socket` or `unixgram:///path/to/socket` configures a Unix Domain Socket. The `unixstream://` scheme is not supported.
+* `DD_DOGSTATSD_SOCKET`: A Unix Domain Socket path (used when `DD_DOGSTATSD_URL` is not set, or is set but invalid/unsupported).
+
+Precedence is: explicit transport options > `DD_DOGSTATSD_URL` > `DD_DOGSTATSD_SOCKET` > `DD_AGENT_HOST`/`DD_DOGSTATSD_PORT`.
 
 ### StatsD methods
 All StatsD methods other than `event`, `close`, and `check` have the same API:
