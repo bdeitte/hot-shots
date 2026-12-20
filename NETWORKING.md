@@ -147,9 +147,10 @@ flowchart TD
 ```
 
 The write cap exists because Node queues writes without limit while a socket is connecting
-or its peer has stopped reading. A send is refused only once the socket has stayed over
-maxPendingWriteBytes (default 1 MiB) for a full event-loop turn without draining
-(createWriteStallGate), so a synchronous burst to a healthy peer never trips it.
+or its peer is not keeping up. A send is refused only once the socket has stayed over
+maxPendingWriteBytes (default 1 MiB) for a full event-loop turn without its pending bytes
+going down (createWriteStallGate), so a synchronous burst to a healthy peer never trips it.
+A peer that reads, but more slowly than the application writes, is refused too.
 
 ### Graceful restart
 
@@ -351,7 +352,7 @@ two marked below, where code keeps the resolver's own code, such as ENOTFOUND.
 | HOTSHOTS_DNS_CLOSED | udp (cacheDns) | send arrived after close() latched the queue shut | queue |
 | HOTSHOTS_UDS_RETRY_CANCELLED | uds | a retry was waiting out its backoff when close() ran | queue |
 | HOTSHOTS_UDS_RETRY_QUEUE_FULL | uds | 1000 sends already waiting out a retry backoff; oldest dropped | queue |
-| HOTSHOTS_WRITE_QUEUE_FULL | tcp, stream | over maxPendingWriteBytes for a full event-loop turn without draining | queue |
+| HOTSHOTS_WRITE_QUEUE_FULL | tcp, stream | over maxPendingWriteBytes for a full event-loop turn without going down | queue |
 | HOTSHOTS_SOCKET_NOT_CREATED | any (recreated on tcp/uds only) | no socket to write to, because creating or recreating it failed | writer |
 | HOTSHOTS_FLUSH_TIMEOUT | any | close() stopped waiting on the final flush, or flush(callback) on its flush | n/a |
 | ERR_SOCKET_DESTROYED | tcp | write attempted on a destroyed socket | writer |

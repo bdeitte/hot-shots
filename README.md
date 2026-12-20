@@ -96,8 +96,7 @@ Parameters (specified as one object passed into hot-shots):
   before the next attempt rather than retrying on every send: one second after the
   first failure, doubling with each consecutive failure, capped at five seconds.
   Only an incoming send retries the lookup, so the wait is also how long the
-  client keeps refusing after the resolver recovers, which is why the ceiling is
-  seconds rather than a full TTL.
+  client keeps refusing after the resolver recovers.
   During that wait a client with a cached address keeps using it, while one that
   has never resolved an address fails its sends. Those failures keep the
   resolver's own error code, such as `ENOTFOUND`, so an existing `errorHandler`
@@ -129,9 +128,9 @@ Parameters (specified as one object passed into hot-shots):
 * `maxPendingWriteBytes`: For `tcp` and `stream` clients, how many bytes may sit unflushed in the socket before further sends are refused. `default: 1048576` (1 MiB). A `stream` with no `writableLength` property is not capped.
 
   hot-shots refuses sends once more than `maxPendingWriteBytes` has been waiting
-  to flush across an event-loop turn without draining. Node otherwise queues
-  writes in memory without limit while a socket is connecting or its peer has
-  stopped reading. Refused sends fail with code `HOTSHOTS_WRITE_QUEUE_FULL` and,
+  to flush across an event-loop turn without the amount going down. Node
+  otherwise queues writes in memory without limit while a socket is connecting
+  or its peer is not keeping up. Refused sends fail with code `HOTSHOTS_WRITE_QUEUE_FULL` and,
   with `includeDatadogTelemetry` enabled, count as `packets_dropped_queue`. A send
   with no callback, on a client with no `errorHandler`, reports its failure to the
   console. For a run of these refusals only the first is logged, and a count of
@@ -141,8 +140,9 @@ Parameters (specified as one object passed into hot-shots):
   synchronous loop of metrics accumulates its whole burst before any of it is
   flushed, however fast the agent is reading. Requiring a turn to pass is what
   keeps such a burst from being refused. The consequence is that one synchronous
-  burst is bounded by the application rather than by the cap; sustained traffic
-  at a peer that has stopped reading is bounded by the cap as normal.
+  burst is bounded by the application rather than by the cap. Sustained traffic
+  is bounded by the cap as normal, whether the peer has stopped reading or reads
+  more slowly than the application writes.
 * `bufferFlushInterval`: If buffering is in use, this is the time in ms to always flush any buffered metrics. `default: 1000`
 * `telegraf`:    Use Telegraf's StatsD line protocol, which is slightly different than the rest `default: false`
 * `sampleRate`:    Sends only a sample of data to StatsD for all StatsD methods.  Can be overridden at the method level. `default: 1`
