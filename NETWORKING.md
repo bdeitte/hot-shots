@@ -245,12 +245,19 @@ no errorHandler the failure is still emitted on the socket that made the send, e
 has been replaced, so listeners on that socket still see it. It is marked by
 markReplacementTried, so that socket's own listener ignores it.
 
-A replacement that fails reports to errorHandler on the same stack, and leaves the old
-socket and its creation time in place, so the rate limit does not stop another attempt. A
-handler that sends a metric would send on that socket, and the send would try the
-replacement again, recursing until the stack ran out. protocolErrorHandler therefore marks
-the owner with _replacingSocket while it replaces, and a send made in the meantime leaves
-the replacement to the attempt already under way.
+A replacement that fails reports to errorHandler twice, once for the transport that could
+not be created and once for the replacement, and leaves the old socket and its creation
+time in place. Two guards keep a handler that sends a metric on every report from
+multiplying the work:
+
+- Within one attempt: protocolErrorHandler marks the owner with _replacingSocket while it
+  replaces. A send the handler makes from a report on that stack leaves the replacement to
+  the attempt already under way, rather than recursing until the stack runs out.
+- Across attempts: the failed attempt's time is kept as _replacementFailedAt, and the rate
+  limit counts from it as well as from the socket's creation. Without that, each deferred
+  failure's handler call would send, try again, and get two more reports, so every failed
+  send would become three on the next turn of the event loop. Inside the limit, a failing
+  send only fails, and the first send past it tries the replacement again.
 
 A child still on its parent's socket reads the parent's current socket through the socket
 getter, rather than a copy taken at creation. When the parent replaces its socket and

@@ -5,6 +5,7 @@ const path = require('path');
 const helpers = require('./helpers/helpers.js');
 const { EventEmitter } = require('events');
 const net = require('net');
+const sinon = require('sinon');
 
 /**
  * Create an internal error with a code and message.
@@ -42,8 +43,13 @@ describe('#errorHandling', () => {
   let server;
   let statsd;
   let ignoreErrors;
+  let clock;
 
   afterEach(done => {
+    if (clock) {
+      clock.restore();
+      clock = null;
+    }
     closeAll(server, statsd, ignoreErrors, () => {
       ignoreErrors = false;
       server = null;
@@ -1543,6 +1549,91 @@ describe('#errorHandling', () => {
                   }
                 });
               }, 50);
+            });
+          });
+
+          it('should wait out the rate limit before retrying a failed socket replacement', (done) => {
+            let armed = false;
+            let calls = 0;
+            const handled = [];
+            withDestroyedSocket({
+              errorHandler(err) {
+                if (!armed) {
+                  return;
+                }
+                calls++;
+                handled.push(err.message);
+                // Bounded so the test ends even when the failures multiply.
+                if (calls < 200) {
+                  statsd.increment('from.handler');
+                }
+              }
+            }, () => {
+              const originalConnect = net.connect;
+              net.connect = () => {
+                throw new Error('connect refused');
+              };
+              armed = true;
+              statsd.increment('finds.destroyed');
+              // Long enough for many turns of deferred failures, each of which
+              // sends a metric on the destroyed socket.
+              setTimeout(() => {
+                net.connect = originalConnect;
+                armed = false;
+                ignoreErrors = true;
+                statsd.close(() => {
+                  statsd = null;
+                  try {
+                    const attempts = handled.filter(msg => msg.includes('Could not replace tcp connection'));
+                    assert.strictEqual(attempts.length, 1,
+                      `a failed replacement should not be retried inside the rate limit, saw ${attempts.length} attempts`);
+                    done();
+                  } catch (assertErr) {
+                    done(assertErr);
+                  }
+                });
+              }, 50);
+            });
+          });
+
+          it('should retry a failed socket replacement once the rate limit has passed', (done) => {
+            const handled = [];
+            withDestroyedSocket({ errorHandler: err => handled.push(err.message) }, getReceived => {
+              const sentOn = statsd.socket;
+              const originalConnect = net.connect;
+              // Only Date is faked, so sockets and the test's own timer run as usual.
+              clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+              net.connect = () => {
+                throw new Error('connect refused');
+              };
+              statsd.increment('replacement.fails');
+              net.connect = originalConnect;
+              statsd.increment('inside.limit');
+              const replacedInsideLimit = statsd.socket !== sentOn;
+              clock.tick(60001);
+              statsd.increment('past.limit');
+              const replacedPastLimit = statsd.socket !== sentOn;
+              statsd.increment('recovered');
+              setTimeout(() => {
+                clock.restore();
+                clock = null;
+                ignoreErrors = true;
+                const received = getReceived();
+                statsd.close(() => {
+                  statsd = null;
+                  try {
+                    assert.ok(handled.some(msg => msg.includes('Could not replace tcp connection')),
+                      `the first replacement should fail, saw ${JSON.stringify(handled)}`);
+                    assert.ok(!replacedInsideLimit, 'the socket should not be replaced inside the rate limit');
+                    assert.ok(replacedPastLimit, 'the socket should be replaced once the rate limit has passed');
+                    assert.ok(received.includes('recovered:'),
+                      `the agent should receive recovered, saw ${JSON.stringify(received)}`);
+                    done();
+                  } catch (assertErr) {
+                    done(assertErr);
+                  }
+                });
+              }, 100);
             });
           });
 
