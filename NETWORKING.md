@@ -57,8 +57,9 @@ on every failure cannot loop. The buffer and the aggregator send metrics later t
 were sent, so each judges a flush by what it holds rather than where it runs: enqueue and
 Aggregator.record mark a buffer or context that takes a metric sent outside an
 errorHandler, and the flush sends inside helpers.withSendOrigin with that origin.
-callErrorHandler runs the handler the same way. A flush callback runs with the origin of
-the code that called flush, even when an empty buffer calls it back on the flush's stack.
+callErrorHandler runs the handler the same way. flush() binds the caller's origin to its
+callback with helpers.bindSendOrigin, so the callback has it on the flush's stack, after
+the drain wait, and at FLUSH_TIMEOUT alike.
 Every check, early refusals in failSendLater included, reads helpers.isSendFromErrorHandler. An interval flush of the
 handler's metrics is therefore logged, and app metrics a handler flushes, or overflows the
 buffer with, still reach errorHandler. When a failure goes to the
