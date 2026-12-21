@@ -795,6 +795,55 @@ describe('#errorHandling', () => {
       });
     });
 
+    it('should log the failure of a metric sent from the callback of a close errorHandler made', done => {
+      let closed = false;
+      const state = createResendingClient({}, client => {
+        if (!closed) {
+          closed = true;
+          client.close(() => {
+            client.increment('after.close');
+            setTimeout(() => {
+              console.error = originalConsoleError;
+              const messages = state.handlerErrors.map(err => err.message);
+              assert.deepStrictEqual(messages, ['socket trouble'],
+                `errorHandler should see only the socket error, saw ${JSON.stringify(messages)}`);
+              const logged = state.logged.filter(msg => msg.includes('Not running'));
+              assert.strictEqual(logged.length, 1,
+                `the close callback's failed metric should be logged once, saw ${JSON.stringify(state.logged)}`);
+              done();
+            }, 50);
+          });
+        }
+      });
+      state.client.socket.emit('error', new Error('socket trouble'));
+    });
+
+    it('should log the failure of a metric sent from the callback of a close errorHandler made whose final flush failed', done => {
+      let closed = false;
+      const state = createResendingClient({ maxBufferSize: 1000, bufferFlushInterval: 60000 }, client => {
+        if (!closed) {
+          closed = true;
+          client.close(() => client.increment('after.close'));
+        }
+      });
+      const restoreSends = failEverySend(state.client);
+      state.client.increment('app.metric');
+      state.client.socket.emit('error', new Error('socket trouble'));
+      setTimeout(() => {
+        // The final flush failed, so close() called back with its error and
+        // left the client open. A later flush sends what the callback buffered.
+        state.client.flush();
+        settleAndClose(state, restoreSends, 50, messages => {
+          assert.deepStrictEqual(messages, ['socket trouble'],
+            `errorHandler should see only the socket error, saw ${JSON.stringify(messages)}`);
+          const logged = state.logged.filter(msg => msg.includes('agent down'));
+          assert.strictEqual(logged.length, 1,
+            `the close callback's failed metric should be logged once, saw ${JSON.stringify(state.logged)}`);
+          done();
+        });
+      }, 50);
+    });
+
     it('should log a failed metric sent from errorHandler rather than pass it back to errorHandler', done => {
       const state = createResendingClient({});
       sendAfterClose(state, () => {
