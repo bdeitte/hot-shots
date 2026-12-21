@@ -53,7 +53,8 @@ Every send converges on sendMessage. It:
 A failure goes to the send's callback, else errorHandler, else console.error plus an
 'error' emit on the socket. A send that found no socket is only logged. So is a send made
 inside an errorHandler call with no callback of its own, so a handler that sends a metric
-on every failure cannot loop. The buffer and the aggregator send metrics later than they
+on every failure cannot loop. That holds only for sends on the handler's own stack: one made
+after an await or from a timer reaches errorHandler again. The buffer and the aggregator send metrics later than they
 were sent, so each judges a flush by what it holds rather than where it runs: enqueue and
 Aggregator.record mark a buffer or context that takes a metric sent outside an
 errorHandler, and the flush sends inside helpers.withSendOrigin with that origin.
