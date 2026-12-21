@@ -3,7 +3,7 @@ const constants = require('../lib/constants');
 const { EventEmitter } = require('events');
 const helpers = require('./helpers/helpers.js');
 const net = require('net');
-const { PassThrough } = require('stream');
+const { PassThrough, Writable } = require('stream');
 
 const createHotShotsClient = helpers.createHotShotsClient;
 
@@ -256,6 +256,92 @@ describe('#transportBackpressure', () => {
           });
         });
       });
+    });
+
+    it('bounds the backlog of a stream that drains more slowly than the application writes', done => {
+      const cap = 64 * 1024;
+      const turns = 300;
+      const state = { refused: 0, maxPending: 0 };
+      // Completes one write per event-loop turn, so it always makes progress.
+      const stream = new Writable({
+        highWaterMark: 1,
+        write: (chunk, encoding, callback) => {
+          setImmediate(callback);
+        }
+      });
+      statsd = createHotShotsClient({
+        protocol: 'stream',
+        stream: stream,
+        maxPendingWriteBytes: cap,
+        errorHandler: err => {
+          if (err.hotShotsCode === constants.WRITE_QUEUE_FULL_CODE) {
+            state.refused++;
+          }
+        }
+      }, 'client');
+
+      const name = 'x'.repeat(200);
+      /**
+       * Sends about 10 KB each turn, against the 200 bytes a turn that drain.
+       * @param {number} turn - the turns sent so far
+       * @returns {void}
+       */
+      const sendEachTurn = turn => {
+        for (let i = 0; i < 50; i++) {
+          statsd.increment(name);
+        }
+        state.maxPending = Math.max(state.maxPending, stream.writableLength);
+        if (turn < turns) {
+          setImmediate(() => sendEachTurn(turn + 1));
+          return;
+        }
+        const client = statsd;
+        statsd = null;
+        client.close(() => {
+          assert.ok(state.refused > 0, 'sends past the cap should be refused');
+          assert.ok(state.maxPending < 2 * cap,
+            `the backlog should stay near the ${cap} byte cap, saw ${state.maxPending}`);
+          done();
+        });
+      };
+      sendEachTurn(1);
+    });
+
+    it('keeps accepting sends while a backlog over the cap drains', done => {
+      const refused = [];
+      const stream = new Writable({
+        highWaterMark: 1,
+        write: (chunk, encoding, callback) => {
+          setImmediate(callback);
+        }
+      });
+      statsd = createHotShotsClient({
+        protocol: 'stream',
+        stream: stream,
+        maxPendingWriteBytes: 64 * 1024,
+        errorHandler: err => refused.push(err.code || err.message)
+      }, 'client');
+
+      const big = 'x'.repeat(16 * 1024);
+      for (let i = 0; i < 40; i++) {
+        statsd.increment(`${big}.${i}`);
+      }
+      /**
+       * Sends one small metric a turn until the backlog is under the cap.
+       * @returns {void}
+       */
+      const sendUntilDrained = () => {
+        statsd.increment('small');
+        if (stream.writableLength > 64 * 1024) {
+          setImmediate(sendUntilDrained);
+          return;
+        }
+        setImmediate(() => {
+          assert.deepStrictEqual(refused, []);
+          done();
+        });
+      };
+      setImmediate(sendUntilDrained);
     });
 
     it('reports a refused write as a queue drop, not a writer error', done => {

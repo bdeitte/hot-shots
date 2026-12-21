@@ -128,7 +128,7 @@ Parameters (specified as one object passed into hot-shots):
 * `maxPendingWriteBytes`: For `tcp` and `stream` clients, how many bytes may sit unflushed in the socket before further sends are refused. `default: 1048576` (1 MiB). A `stream` with no `writableLength` property is not capped.
 
   hot-shots refuses sends once more than `maxPendingWriteBytes` has been waiting
-  to flush across an event-loop turn without the amount going down. Node
+  to flush across an event-loop turn, unless the amount is steadily going down. Node
   otherwise queues writes in memory without limit while a socket is connecting
   or its peer is not keeping up. Refused sends fail with code `HOTSHOTS_WRITE_QUEUE_FULL` and,
   with `includeDatadogTelemetry` enabled, count as `packets_dropped_queue`. A send

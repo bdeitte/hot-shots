@@ -151,16 +151,17 @@ turns that off, such as with --no-network-family-autoselection.
 flowchart TD
     S["send(buf, cb, onFailNow)"] --> D{"socket.destroyed?"}
     D -->|yes| E1["onFailNow(err), then<br/>failLater: ERR_SOCKET_DESTROYED"]
-    D -->|no| W{"over maxPendingWriteBytes<br/>for a full turn?"}
+    D -->|no| W{"over maxPendingWriteBytes<br/>and not draining?"}
     W -->|yes| E2["failLater: HOTSHOTS_WRITE_QUEUE_FULL"]
     W -->|no| WR["socket.write(addEol(buf), cb)"]
 ```
 
 The write cap exists because Node queues writes without limit while a socket is connecting
-or its peer is not keeping up. A send is refused only once the socket has stayed over
-maxPendingWriteBytes (default 1 MiB) for a full event-loop turn without its pending bytes
-going down (createWriteStallGate), so a synchronous burst to a healthy peer never trips it.
-A peer that reads, but more slowly than the application writes, is refused too.
+or its peer is not keeping up. The turn that first goes over maxPendingWriteBytes (default
+1 MiB) is never refused, so a synchronous burst to a healthy peer does not trip it. Each
+later turn over the cap is refused unless its backlog starts below the lowest any of them has
+started at (createWriteStallGate). A peer that reads, but more slowly than the application
+writes, is therefore refused too.
 
 ### Graceful restart
 
@@ -362,7 +363,7 @@ two marked below, where code keeps the resolver's own code, such as ENOTFOUND.
 | HOTSHOTS_DNS_CLOSED | udp (cacheDns) | send arrived after close() latched the queue shut | queue |
 | HOTSHOTS_UDS_RETRY_CANCELLED | uds | a retry was waiting out its backoff when close() ran | queue |
 | HOTSHOTS_UDS_RETRY_QUEUE_FULL | uds | 1000 sends already waiting out a retry backoff; oldest dropped | queue |
-| HOTSHOTS_WRITE_QUEUE_FULL | tcp, stream | over maxPendingWriteBytes for a full event-loop turn without going down | queue |
+| HOTSHOTS_WRITE_QUEUE_FULL | tcp, stream | over maxPendingWriteBytes, and not below the lowest backlog of the turns before | queue |
 | HOTSHOTS_SOCKET_NOT_CREATED | any (recreated on tcp/uds only) | no socket to write to, because creating or recreating it failed | writer |
 | HOTSHOTS_FLUSH_TIMEOUT | any | close() stopped waiting on the final flush, or flush(callback) on its flush | n/a |
 | ERR_SOCKET_DESTROYED | tcp | write attempted on a destroyed socket | writer |
