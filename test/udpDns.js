@@ -1163,6 +1163,62 @@ describe('#udpDns', () => {
       });
     });
 
+    it('ends the cooldown on time when the system clock is set back', done => {
+      server = createServer(udpServerType, opts => {
+        clock = sinon.useFakeTimers({ now: 24 * 60 * 60 * 1000 });
+
+        let lookupCount = 0;
+        dns.lookup = (host, options, callback) => {
+          lookupCount++;
+          callback(new Error('dns unavailable'));
+        };
+
+        statsd = createHotShotsClient(Object.assign(opts, {
+          cacheDns: true,
+          host: 'localhost',
+          // eslint-disable-next-line no-empty-function
+          errorHandler: () => {}
+        }), 'client');
+
+        statsd.send('fails', {});
+        assert.strictEqual(lookupCount, 1);
+
+        // An hour back, as a time sync can do. Timers are not affected.
+        clock.setSystemTime(Date.now() - (60 * 60 * 1000));
+        clock.tick(constants.DNS_COOLDOWN_BASE_MS + 1);
+        statsd.send('after.cooldown', {});
+        assert.strictEqual(lookupCount, 2, 'the cooldown should not be extended by the clock change');
+        done();
+      });
+    });
+
+    it('refreshes a stale address on time when the system clock is set back', done => {
+      server = createServer(udpServerType, opts => {
+        clock = sinon.useFakeTimers({ now: 24 * 60 * 60 * 1000 });
+
+        let lookupCount = 0;
+        dns.lookup = (host, options, callback) => {
+          lookupCount++;
+          callback(null, '127.0.0.1');
+        };
+
+        statsd = createHotShotsClient(Object.assign(opts, {
+          cacheDns: true,
+          cacheDnsTtl: 100,
+          host: 'localhost'
+        }), 'client');
+
+        statsd.send('resolves', {});
+        assert.strictEqual(lookupCount, 1);
+
+        clock.setSystemTime(Date.now() - (60 * 60 * 1000));
+        clock.tick(101);
+        statsd.send('past.the.ttl', {});
+        assert.strictEqual(lookupCount, 2, 'the TTL should not be extended by the clock change');
+        done();
+      });
+    });
+
     it('ramps the cooldown from one second rather than blocking for a whole TTL', done => {
       server = createServer(udpServerType, opts => {
         clock = sinon.useFakeTimers();
