@@ -14,9 +14,12 @@ export type Cardinality = 'none' | 'low' | 'orchestrator' | 'high';
  * send whose DNS lookup failed (`HOTSHOTS_DNS_LOOKUP_FAILED`). Other failures
  * carry only the transport's `code`, such as `ERR_SOCKET_DESTROYED`. A `uds`
  * error can carry a number: `1` for congestion, or a negative errno.
+ *
+ * `code` is `any` rather than `string | number` so that a handler declared with
+ * `NodeJS.ErrnoException`, whose `code` is a string, still compiles.
  */
 export interface SendError extends Error {
-  code?: string | number;
+  code?: any;
   hotShotsCode?: string;
 }
 

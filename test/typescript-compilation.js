@@ -310,6 +310,30 @@ describe('#typescript', function () {
     );
   });
 
+  // ErrnoException is the usual way to read `code` with no SendError type, and
+  // declares it as a string.
+  it('should still accept an errorHandler and callback declared with NodeJS.ErrnoException', () => {
+    compileTs(
+      {
+        compilerOptions: {
+          target: 'es2020',
+          module: 'NodeNext',
+          moduleResolution: 'NodeNext',
+          strict: true,
+          noEmit: true,
+          types: ['node'],
+        },
+      },
+      [
+        'import { StatsD } from \'hot-shots\';',
+        'const legacyHandler = (err: NodeJS.ErrnoException): void => { console.error(err.code); };',
+        'const client = new StatsD({ mock: true, errorHandler: legacyHandler });',
+        'client.increment(\'test\', 1, (error?: NodeJS.ErrnoException) => { void error; });',
+        'client.close();',
+      ].join('\n')
+    );
+  });
+
   it('should compile assigning a SendError errorHandler after construction (ESM)', () => {
     fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ type: 'module' }));
     compileTs(
