@@ -647,21 +647,7 @@ describe('#errorHandling', () => {
       { name: 'a transport that keeps failing', failure: 'agent down', breakSends: failEverySend },
       { name: 'a missing socket', failure: 'Socket not created properly', breakSends: removeSocket }
     ].forEach(({ name, failure, breakSends }) => {
-      it(`should log a failed buffered flush holding only metrics errorHandler sent, with ${name}`, done => {
-        const state = createResendingClient({ maxBufferSize: 1000, bufferFlushInterval: 10 });
-        const restoreSends = breakSends(state.client);
-        state.client.increment('app.metric');
-        settleAndClose(state, restoreSends, 200, messages => {
-          assert.strictEqual(messages.length, 1,
-            `errorHandler should see only the app metric's flush, saw ${messages.length}`);
-          const logged = state.logged.filter(msg => msg.includes(failure));
-          assert.strictEqual(logged.length, 1,
-            `the flush of the handler's metric should be logged once, saw ${JSON.stringify(state.logged)}`);
-          done();
-        });
-      });
-
-      it(`should pass a failed flush of app metrics to errorHandler when errorHandler overflows the buffer, with ${name}`, done => {
+      it(`should log a failed flush that errorHandler causes by overflowing the buffer, with ${name}`, done => {
         // The handler's metric does not fit beside the app's, so sending it
         // flushes the app's metric from inside errorHandler.
         const state = createResendingClient({ maxBufferSize: 30, bufferFlushInterval: 60000 },
@@ -671,177 +657,36 @@ describe('#errorHandling', () => {
         state.client.increment('app.metric');
         socket.emit('error', new Error('socket trouble'));
         settleAndClose(state, restoreSends, 50, messages => {
-          assert.strictEqual(messages.length, 2, 'errorHandler should see the socket error and the app ' +
-            `metric's flush, saw ${JSON.stringify(messages)}`);
-          assert.ok(messages[1].includes(failure), messages[1]);
-          done();
-        });
-      });
-    });
-
-    [0, 1000].forEach(maxBufferSize => {
-      const mode = maxBufferSize ? 'buffered' : 'unbuffered';
-
-      it(`should log a failed aggregation flush holding only metrics errorHandler sent, ${mode}`, done => {
-        const state = createResendingClient({
-          maxBufferSize, bufferFlushInterval: 10, aggregation: { flushInterval: 10 }
-        });
-        const restoreSends = failEverySend(state.client);
-        state.client.increment('app.metric');
-        settleAndClose(state, restoreSends, 200, messages => {
-          assert.strictEqual(messages.length, 1,
-            `errorHandler should see only the app metric's flush, saw ${messages.length}`);
-          const logged = state.logged.filter(msg => msg.includes('agent down'));
+          assert.deepStrictEqual(messages, ['socket trouble']);
+          const logged = state.logged.filter(msg => msg.includes(failure));
           assert.strictEqual(logged.length, 1,
-            `the flush of the handler's metric should be logged once, saw ${JSON.stringify(state.logged)}`);
-          done();
-        });
-      });
-
-      it(`should pass a failed aggregation flush of app metrics to errorHandler when errorHandler flushes, ${mode}`, done => {
-        const state = createResendingClient({
-          maxBufferSize, bufferFlushInterval: 60000, aggregation: { flushInterval: 60000 }
-        }, client => client.flush());
-        const restoreSends = failEverySend(state.client);
-        state.client.increment('app.metric');
-        state.client.socket.emit('error', new Error('socket trouble'));
-        settleAndClose(state, restoreSends, 50, messages => {
-          assert.strictEqual(messages.length, 2, 'errorHandler should see the socket error and the app ' +
-            `metric's flush, saw ${JSON.stringify(messages)}`);
-          assert.ok(messages[1].includes('agent down'), messages[1]);
+            `the failed flush should be logged once, saw ${JSON.stringify(state.logged)}`);
           done();
         });
       });
     });
 
     [
-      { mode: 'unbuffered', opts: {} },
-      { mode: 'buffered', opts: { maxBufferSize: 1000, bufferFlushInterval: 10 } },
-      { mode: 'aggregated', opts: { aggregation: { flushInterval: 10 } } }
+      { mode: 'buffered', opts: { maxBufferSize: 1000, bufferFlushInterval: 60000 } },
+      { mode: 'aggregated', opts: { aggregation: { flushInterval: 60000 } } }
     ].forEach(({ mode, opts }) => {
-      it(`should pass the failure of a metric a flush callback sends to errorHandler, ${mode}`, done => {
-        // eslint-disable-next-line no-empty-function
-        const state = createResendingClient(opts, () => {});
+      it(`should call errorHandler again only on the next flush for a metric it sends, ${mode}`, done => {
+        const state = createResendingClient(opts);
         const restoreSends = failEverySend(state.client);
-        // Nothing is buffered, so the flush calls back on this stack.
-        state.client.flush(() => state.client.increment('after.flush'));
-        settleAndClose(state, restoreSends, 100, messages => {
-          assert.strictEqual(messages.length, 1,
-            `errorHandler should see the flush callback's metric fail, saw ${JSON.stringify(messages)} ` +
-            `and logged ${JSON.stringify(state.logged)}`);
-          assert.ok(messages[0].includes('agent down'), messages[0]);
-          done();
-        });
-      });
-    });
-
-    it('should log the failure of a metric sent from the callback of a flush errorHandler made with a send in flight', done => {
-      const state = createResendingClient({}, client => client.flush(() => client.increment('after.flush')));
-      const restoreSends = failEverySend(state.client);
-      // The first failure's errorHandler flushes while the second send is in
-      // flight, so that flush calls back once the send drains, from a promise.
-      state.client.increment('app.one');
-      state.client.increment('app.two');
-      settleAndClose(state, restoreSends, 100, messages => {
-        assert.strictEqual(messages.length, 2,
-          `errorHandler should see only the two app metrics fail, saw ${JSON.stringify(messages)}`);
-        const logged = state.logged.filter(msg => msg.includes('agent down'));
-        assert.strictEqual(logged.length, 2,
-          `each flush callback's failed metric should be logged, saw ${JSON.stringify(state.logged)}`);
-        done();
-      });
-    });
-
-    it('should log the failure of a metric sent from the timed-out callback of a flush errorHandler made', done => {
-      clock = sinon.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-      let flushed = false;
-      const state = createResendingClient({}, client => {
-        if (!flushed) {
-          flushed = true;
-          client.flush(() => client.increment('after.flush'));
-        }
-      });
-      const socket = state.client.socket;
-      const realSend = socket.send;
-      let completeAppSend = null;
-      socket.send = (buf, callback) => {
-        if (completeAppSend) {
-          setImmediate(() => callback(new Error('agent down')));
-        } else {
-          // The app's metric never completes, so the flush errorHandler makes
-          // waits on it until FLUSH_TIMEOUT.
-          completeAppSend = callback;
-        }
-      };
-      state.client.increment('app.metric');
-      socket.emit('error', new Error('socket trouble'));
-      clock.tick(constants.FLUSH_TIMEOUT);
-      clock.restore();
-      clock = null;
-      // Lets the failure of the metric the flush callback sent arrive.
-      setImmediate(() => {
-        console.error = originalConsoleError;
-        completeAppSend(null);
-        socket.send = realSend;
-        state.client.close(() => {
-          const messages = state.handlerErrors.map(err => err.message);
-          assert.deepStrictEqual(messages, ['socket trouble'],
-            `errorHandler should see only the socket error, saw ${JSON.stringify(messages)}`);
-          const logged = state.logged.filter(msg => msg.includes('agent down'));
-          assert.strictEqual(logged.length, 1,
-            `the flush callback's failed metric should be logged once, saw ${JSON.stringify(state.logged)}`);
-          done();
-        });
-      });
-    });
-
-    it('should log the failure of a metric sent from the callback of a close errorHandler made', done => {
-      let closed = false;
-      const state = createResendingClient({}, client => {
-        if (!closed) {
-          closed = true;
-          client.close(() => {
-            client.increment('after.close');
-            setTimeout(() => {
-              console.error = originalConsoleError;
-              const messages = state.handlerErrors.map(err => err.message);
-              assert.deepStrictEqual(messages, ['socket trouble'],
-                `errorHandler should see only the socket error, saw ${JSON.stringify(messages)}`);
-              const logged = state.logged.filter(msg => msg.includes('Not running'));
-              assert.strictEqual(logged.length, 1,
-                `the close callback's failed metric should be logged once, saw ${JSON.stringify(state.logged)}`);
-              done();
-            }, 50);
-          });
-        }
-      });
-      state.client.socket.emit('error', new Error('socket trouble'));
-    });
-
-    it('should log the failure of a metric sent from the callback of a close errorHandler made whose final flush failed', done => {
-      let closed = false;
-      const state = createResendingClient({ maxBufferSize: 1000, bufferFlushInterval: 60000 }, client => {
-        if (!closed) {
-          closed = true;
-          client.close(() => client.increment('after.close'));
-        }
-      });
-      const restoreSends = failEverySend(state.client);
-      state.client.increment('app.metric');
-      state.client.socket.emit('error', new Error('socket trouble'));
-      setTimeout(() => {
-        // The final flush failed, so close() called back with its error and
-        // left the client open. A later flush sends what the callback buffered.
+        state.client.increment('app.metric');
         state.client.flush();
-        settleAndClose(state, restoreSends, 50, messages => {
-          assert.deepStrictEqual(messages, ['socket trouble'],
-            `errorHandler should see only the socket error, saw ${JSON.stringify(messages)}`);
-          const logged = state.logged.filter(msg => msg.includes('agent down'));
-          assert.strictEqual(logged.length, 1,
-            `the close callback's failed metric should be logged once, saw ${JSON.stringify(state.logged)}`);
-          done();
-        });
-      }, 50);
+        setTimeout(() => {
+          const afterFirstFlush = state.handlerErrors.length;
+          // Holds only the metric errorHandler sent for the first failure.
+          state.client.flush();
+          settleAndClose(state, restoreSends, 50, messages => {
+            assert.strictEqual(afterFirstFlush, 1);
+            assert.strictEqual(messages.length, 2,
+              `errorHandler should see one failure per flush, saw ${JSON.stringify(messages)}`);
+            done();
+          });
+        }, 50);
+      });
     });
 
     it('should log a failed metric sent from errorHandler rather than pass it back to errorHandler', done => {

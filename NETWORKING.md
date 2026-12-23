@@ -52,23 +52,23 @@ Every send converges on sendMessage. It:
 
 A failure goes to the send's callback, else errorHandler, else console.error plus an
 'error' emit on the socket. A send that found no socket is only logged. So is a send made
-inside an errorHandler call with no callback of its own, so a handler that sends a metric
-on every failure cannot loop. That holds only for sends on the handler's own stack: one made
-after an await or from a timer reaches errorHandler again. The buffer and the aggregator send metrics later than they
-were sent, so each judges a flush by what it holds rather than where it runs: enqueue and
-Aggregator.record mark a buffer or context that takes a metric sent outside an
-errorHandler, and the flush sends inside helpers.withSendOrigin with that origin.
-callErrorHandler runs the handler the same way. flush() and close() bind the caller's
-origin to their callback with helpers.bindSendOrigin, so it holds on every path to the
-callback: on the caller's stack, after a drain wait or a failed final flush, and at
-FLUSH_TIMEOUT.
-Every check, early refusals in failSendLater included, reads helpers.isSendFromErrorHandler. An interval flush of the
-handler's metrics is therefore logged, and app metrics a handler flushes, or overflows the
-buffer with, still reach errorHandler. When a failure goes to the
-console, a run of queue-full refusals (QUEUE_FULL_CODES) logs only the first. The rest are
-counted, and one summary line is logged when a send next succeeds or the client closes,
-so a stalled peer does not log a line per metric. A parent and its children share one run
-(_refusalRun), as they share the socket, so closing the parent reports a child's run.
+inside an errorHandler call with no callback of its own (helpers.isInsideErrorHandler), so
+a handler that sends a metric on every failure cannot loop. The check is only whether an
+errorHandler is on the stack when the send reaches sendMessage:
+
+- A flush the handler causes, by calling flush() or overflowing the buffer, is logged too,
+  even when it holds app metrics.
+- A metric the handler leaves in the buffer or the aggregator is sent by a later flush, so
+  its failure reaches errorHandler again. The handler can then be called on every flush
+  while the transport is failing, but not in between.
+- A metric sent after an await, from a timer, or from a flush() or close() callback that
+  runs later reaches errorHandler again.
+
+When a failure goes to the console, a run of queue-full refusals (QUEUE_FULL_CODES) logs
+only the first. The rest are counted, and one summary line is logged when a send next
+succeeds or the client closes, so a stalled peer does not log a line per metric. A parent
+and its children share one run (_refusalRun), as they share the socket, so closing the
+parent reports a child's run.
 
 ## Invariants
 
