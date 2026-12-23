@@ -14,14 +14,18 @@ export type Cardinality = 'none' | 'low' | 'orchestrator' | 'high';
  * send whose DNS lookup failed (`HOTSHOTS_DNS_LOOKUP_FAILED`). Other failures
  * carry only the transport's `code`, such as `ERR_SOCKET_DESTROYED`. A `uds`
  * error can carry a number: `1` for congestion, or a negative errno.
- *
- * `code` is `any` rather than `string | number` so that a handler declared with
- * `NodeJS.ErrnoException`, whose `code` is a string, still compiles.
  */
 export interface SendError extends Error {
-  code?: any;
+  code?: string | number;
   hotShotsCode?: string;
 }
+
+/**
+ * Taken from a method so that its parameter is checked bivariantly. A handler
+ * declared with `NodeJS.ErrnoException`, whose `code` is only a string, then
+ * still compiles. `StatsCb` does the same.
+ */
+type SendErrorHandler = { handler(err: SendError): void }['handler'];
 
 export interface AggregationOptions {
   /** Interval in milliseconds between aggregation flushes. Default: 2000. */
@@ -35,7 +39,7 @@ export interface ClientOptions {
   bufferHolder?: { buffer: string };
   cacheDns?: boolean;
   cacheDnsTtl?: number;
-  errorHandler?: ((err: SendError) => void) | null;
+  errorHandler?: SendErrorHandler | null;
   globalTags?: Tags;
   includeDataDogTags?: boolean;
   datadog?: boolean;
@@ -81,7 +85,7 @@ export interface ChildClientOptions {
   globalTags?: Tags;
   prefix?: string;
   suffix?: string;
-  errorHandler?: ((err: SendError) => void) | null;
+  errorHandler?: SendErrorHandler | null;
   cardinality?: Cardinality;
 }
 
@@ -141,7 +145,7 @@ export interface TimerContext {
   addTags(tags: Tags): void;
 }
 
-export type StatsCb = (error?: SendError, bytes?: number) => void;
+export type StatsCb = { callback(error?: SendError, bytes?: number): void }['callback'];
 
 export class StatsD {
   constructor(options?: ClientOptions);
@@ -153,7 +157,7 @@ export class StatsD {
    * follow the change. Includes undefined so clearing it compiles under
    * exactOptionalPropertyTypes.
    */
-  errorHandler?: ((err: SendError) => void) | null | undefined;
+  errorHandler?: SendErrorHandler | null | undefined;
 
   increment(stat: string, tags?: Tags): void;
   increment(stat: string | string[], value: number, sampleRate?: number, tags?: Tags, callback?: StatsCb): void;

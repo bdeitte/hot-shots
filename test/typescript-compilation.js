@@ -328,7 +328,43 @@ describe('#typescript', function () {
         'import { StatsD } from \'hot-shots\';',
         'const legacyHandler = (err: NodeJS.ErrnoException): void => { console.error(err.code); };',
         'const client = new StatsD({ mock: true, errorHandler: legacyHandler });',
+        'client.errorHandler = legacyHandler;',
+        'client.childClient({ errorHandler: legacyHandler });',
         'client.increment(\'test\', 1, (error?: NodeJS.ErrnoException) => { void error; });',
+        'client.close();',
+      ].join('\n')
+    );
+  });
+
+  it('should require narrowing the code of a SendError before using it as a string', () => {
+    compileTs(
+      {
+        compilerOptions: {
+          target: 'es2020',
+          module: 'NodeNext',
+          moduleResolution: 'NodeNext',
+          strict: true,
+          noEmit: true,
+        },
+      },
+      [
+        'import { StatsD } from \'hot-shots\';',
+        // The parameters are left untyped, so this also checks they are inferred.
+        'const client = new StatsD({ mock: true, errorHandler: err => {',
+        '  // @ts-expect-error code can be undefined',
+        '  err.code.toUpperCase();',
+        '  if (err.code) {',
+        '    // @ts-expect-error code can be a number',
+        '    err.code.toUpperCase();',
+        '  }',
+        '  if (typeof err.code === \'string\') {',
+        '    err.code.toUpperCase();',
+        '  }',
+        '} });',
+        'client.increment(\'test\', 1, error => {',
+        '  // @ts-expect-error code can be a number',
+        '  if (error && error.code) { error.code.toUpperCase(); }',
+        '});',
         'client.close();',
       ].join('\n')
     );
