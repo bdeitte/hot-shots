@@ -689,6 +689,80 @@ describe('#errorHandling', () => {
       });
     });
 
+    /**
+     * Wraps a resend so that only the first errorHandler call makes it, since a
+     * metric sent from a later callback reaches errorHandler again.
+     * @param {Function} resend - given the client
+     * @returns {Function} the wrapped resend
+     */
+    const onlyOnce = resend => {
+      let called = false;
+      return client => {
+        if (!called) {
+          called = true;
+          resend(client);
+        }
+      };
+    };
+
+    it('should log a failed metric sent from a flush callback that runs inside errorHandler', done => {
+      let ranInside = false;
+      const state = createResendingClient({}, onlyOnce(client => {
+        let returned = false;
+        // Nothing is buffered or in flight, so the flush calls back on this stack.
+        client.flush(() => {
+          ranInside = !returned;
+          client.increment('after.flush');
+        });
+        returned = true;
+      }));
+      const restoreSends = failEverySend(state.client);
+      state.client.socket.emit('error', new Error('socket trouble'));
+      settleAndClose(state, restoreSends, 50, messages => {
+        assert.ok(ranInside, 'the flush callback should run before flush returns');
+        assert.deepStrictEqual(messages, ['socket trouble']);
+        const logged = state.logged.filter(msg => msg.includes('agent down'));
+        assert.strictEqual(logged.length, 1,
+          `the flush callback's failed metric should be logged once, saw ${JSON.stringify(state.logged)}`);
+        done();
+      });
+    });
+
+    it('should pass a failed metric to errorHandler when sent from a flush callback that runs after it returns', done => {
+      const state = createResendingClient({}, onlyOnce(client => {
+        client.flush(() => client.increment('after.flush'));
+      }));
+      const restoreSends = failEverySend(state.client);
+      // The first failure's errorHandler flushes while the second send is in
+      // flight, so that flush calls back only once the second send drains.
+      state.client.increment('app.one');
+      state.client.increment('app.two');
+      settleAndClose(state, restoreSends, 50, messages => {
+        assert.strictEqual(messages.length, 3,
+          `errorHandler should see both app metrics and the flush callback's fail, saw ${JSON.stringify(messages)}`);
+        assert.deepStrictEqual(state.logged, []);
+        done();
+      });
+    });
+
+    it('should pass a failed metric to errorHandler when sent from the callback of a close it made', done => {
+      const state = createResendingClient({}, onlyOnce(client => {
+        client.close(() => {
+          client.increment('after.close');
+          setTimeout(() => {
+            console.error = originalConsoleError;
+            const messages = state.handlerErrors.map(err => err.message);
+            assert.strictEqual(messages.length, 2,
+              `errorHandler should see the socket error and the failed send, saw ${JSON.stringify(messages)}`);
+            assert.ok(messages[1].includes('Not running'), messages[1]);
+            assert.deepStrictEqual(state.logged, []);
+            done();
+          }, 50);
+        });
+      }));
+      state.client.socket.emit('error', new Error('socket trouble'));
+    });
+
     it('should log a failed metric sent from errorHandler rather than pass it back to errorHandler', done => {
       const state = createResendingClient({});
       sendAfterClose(state, () => {
