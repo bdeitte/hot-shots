@@ -3,6 +3,7 @@ const constants = require('../lib/constants');
 const { EventEmitter } = require('events');
 const helpers = require('./helpers/helpers.js');
 const net = require('net');
+const sinon = require('sinon');
 const { PassThrough, Writable } = require('stream');
 
 const createHotShotsClient = helpers.createHotShotsClient;
@@ -223,6 +224,37 @@ describe('#transportBackpressure', () => {
         assert.strictEqual(err, null,
           `the burst is under the default cap and must not be refused, saw ${err && err.code}`);
         done();
+      });
+    });
+
+    [
+      { name: 'tcp', opts: () => ({ protocol: 'tcp', host: UNROUTABLE_HOST, port: 8125 }) },
+      { name: 'stream', opts: () => ({ protocol: 'stream', stream: new PassThrough() }) }
+    ].forEach(({ name, opts }) => {
+      it(`does not copy the payload of a refused ${name} send to add its newline`, done => {
+        statsd = createHotShotsClient(Object.assign({
+          maxPendingWriteBytes: 64 * 1024,
+          closingFlushInterval: 5,
+          errorHandler: () => { /* the burst's writes fail when the client closes */ }
+        }, opts()), 'client');
+        const big = 'x'.repeat(64 * 1024);
+        for (let i = 0; i < 5; i++) {
+          statsd.increment(`${big}.${i}`);
+        }
+        setImmediate(() => {
+          const concat = sinon.spy(Buffer, 'concat');
+          const onRefused = err => {
+            try {
+              assert.strictEqual(err && err.code, constants.WRITE_QUEUE_FULL_CODE);
+              assert.strictEqual(concat.callCount, 0, `the refused send made ${concat.callCount} copies`);
+              done();
+            } catch (assertErr) {
+              done(assertErr);
+            }
+          };
+          statsd.increment('one.more', 1, onRefused);
+          concat.restore();
+        });
       });
     });
 
