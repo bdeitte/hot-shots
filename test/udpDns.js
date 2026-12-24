@@ -56,8 +56,19 @@ describe('#udpDns', () => {
     let server;
     let statsd;
     let counter;
+    // The server options carry address, not host, so every client built here
+    // reads DD_AGENT_HOST. A hostname there would change which lookups happen.
+    let originalAgentHost;
+
+    beforeEach(() => {
+      originalAgentHost = process.env.DD_AGENT_HOST;
+      delete process.env.DD_AGENT_HOST;
+    });
 
     afterEach(done => {
+      if (originalAgentHost !== undefined) {
+        process.env.DD_AGENT_HOST = originalAgentHost;
+      }
       if (counter) {
         counter.restore();
         counter = null;
@@ -1273,7 +1284,7 @@ describe('#udpDns', () => {
       });
     });
 
-    it('caps the ramping cooldown at the TTL and resets it after a success', done => {
+    it('caps the ramping cooldown at five seconds and resets it after a success', done => {
       server = createServer(udpServerType, opts => {
         clock = sinon.useFakeTimers();
         const cacheDnsTtl = 10000;
@@ -1296,13 +1307,14 @@ describe('#udpDns', () => {
           errorHandler: () => {}
         }), 'client');
 
-        // Doubling from 1s would pass the 10s TTL by the fifth failure, so drive
-        // the streak well past that and confirm the wait never exceeds the TTL.
+        // Doubling from 1s passes the ceiling by the fourth failure, so drive the
+        // streak well past that and confirm the wait never exceeds it.
         for (let i = 0; i < 10; i++) {
           // eslint-disable-next-line no-empty-function
           statsd.send(`fail.${i}`, {}, () => {});
-          clock.tick(cacheDnsTtl + 1);
+          clock.tick(constants.DNS_COOLDOWN_MAX_MS + 1);
         }
+        assert.strictEqual(constants.DNS_COOLDOWN_MAX_MS, 5000);
         assert.strictEqual(lookupCount, 10, 'each attempt past the capped cooldown should be allowed exactly once');
 
         // A success clears the streak, so the next failure starts back at one second.
@@ -1560,7 +1572,7 @@ describe('#udpDns', () => {
       });
     });
 
-    it('breaks the synchronous recursion when a drop callback resends, avoiding a stack overflow (regression)', done => {
+    it('breaks the synchronous recursion when a drop callback resends, avoiding a stack overflow', done => {
       server = createServer(udpServerType, opts => {
         // dns.lookup never calls back, so the cache never resolves and every
         // send past the cap keeps dropping and resending, exactly the
@@ -1623,7 +1635,7 @@ describe('#udpDns', () => {
       });
     }).timeout(9000);
 
-    it('never lets messagesInFlight go negative when an overflow batch races finish()\'s force-zero (regression, Important 3)', done => {
+    it('never lets messagesInFlight go negative when an overflow batch races finish()\'s force-zero', done => {
       server = createServer(udpServerType, opts => {
         // Never resolves: every send stays queued (or overflows and drops)
         // rather than being delivered, so the flood below keeps racing the
@@ -1752,7 +1764,7 @@ describe('#udpDns', () => {
       });
     });
 
-    it('completes close in buffered mode when the final flush lookup is stuck (regression, Important 2)', done => {
+    it('completes close in buffered mode when the final flush lookup is stuck', done => {
       server = createServer(udpServerType, opts => {
         // Never invoke the callback: the lookup stays in flight forever. The
         // close-time flush guard now waits FLUSH_TIMEOUT (5s) instead of
@@ -1791,7 +1803,7 @@ describe('#udpDns', () => {
       });
     });
 
-    it('delivers the buffered final flush when a slow first lookup resolves within the close budget (regression, Important 2)', done => {
+    it('delivers the buffered final flush when a slow first lookup resolves within the close budget', done => {
       server = createServer(udpServerType, opts => {
         // Resolves at ~800ms - well under the new 5s FLUSH_TIMEOUT budget,
         // but well past the old ~550ms drain-only budget that used to silently drop
@@ -1888,7 +1900,7 @@ describe('#udpDns', () => {
       });
     });
 
-    it('does not go negative or force-close when a resending errorHandler races the cancel pass (regression, Critical 1)', done => {
+    it('does not go negative or force-close when a resending errorHandler races the cancel pass', done => {
       server = createServer(udpServerType, opts => {
         // Never invoke the callback: the lookup stays in flight forever.
         // eslint-disable-next-line no-empty-function
@@ -1982,7 +1994,7 @@ describe('#udpDns', () => {
       });
     });
 
-    it('calls every entry back exactly once across a close with a resending callback (regression, Critical 2)', done => {
+    it('calls every entry back exactly once across a close with a resending callback', done => {
       server = createServer(udpServerType, opts => {
         // Never invoke the callback: the lookup stays in flight forever.
         // eslint-disable-next-line no-empty-function
@@ -2034,7 +2046,7 @@ describe('#udpDns', () => {
       });
     });
 
-    it('ignores a DNS lookup that resolves after cancellation but before deferred rejections run (regression, late-resolve latch bypass)', done => {
+    it('ignores a DNS lookup that resolves after cancellation but before deferred rejections run', done => {
       server = createServer(udpServerType, opts => {
         // Release-style stub: we control exactly when the lookup completes,
         // instead of it never resolving at all.
@@ -2132,7 +2144,7 @@ describe('#udpDns', () => {
       });
     });
 
-    it('does not claim DNS was cancelled for an ordinary post-close send on a warmed cacheDns client (regression, Important 1)', done => {
+    it('does not claim DNS was cancelled for an ordinary post-close send on a warmed cacheDns client', done => {
       server = createServer(udpServerType, opts => {
         // Resolves successfully right away - the lookup completes long before
         // close() ever runs, so nothing is stalled or queued behind DNS at close
@@ -2180,7 +2192,7 @@ describe('#udpDns', () => {
       });
     });
 
-    it('uses distinct codes for a cancelled in-flight lookup versus a send arriving after close (regression, DNS_CANCELLED_CODE vs DNS_CLOSED_CODE)', done => {
+    it('uses distinct codes for a cancelled in-flight lookup versus a send arriving after close', done => {
       server = createServer(udpServerType, opts => {
         // Never invoke the callback: the lookup for the first send stays in
         // flight forever, so close() must cancel it mid-lookup - the genuine
@@ -2250,7 +2262,7 @@ describe('#udpDns', () => {
       });
     });
 
-    it('completes a second close() on an already-closed cacheDns client (regression, close() must accept DNS_CLOSED_CODE too)', done => {
+    it('completes a second close() on an already-closed cacheDns client', done => {
       server = createServer(udpServerType, opts => {
         // Resolves successfully right away, so the first close() latches the
         // queue shut without ever cancelling an in-flight lookup - the second
