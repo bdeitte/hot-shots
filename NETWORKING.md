@@ -43,8 +43,9 @@ flowchart TD
 
 Every send converges on sendMessage. It:
 
-- recreates a missing tcp or uds socket, though the send that found it missing still
-  fails with HOTSHOTS_SOCKET_NOT_CREATED
+- recreates a missing tcp or uds socket (createMissingSocket), though the send that found it
+  missing still fails with HOTSHOTS_SOCKET_NOT_CREATED. A metric errorHandler sends while the
+  creation is being reported does not start another
 - refuses a cacheDns hostname send once close() has latched the DNS queue shut
   (isDnsSendBlocked), before counting it in flight
 - counts messagesInFlight so close() can drain, records telemetry, and triggers tcp/uds
@@ -65,8 +66,10 @@ errorHandler is on the stack when the send reaches sendMessage:
   runs later reaches errorHandler again.
 
 When a failure goes to the console, a run of queue-full refusals (QUEUE_FULL_CODES) logs
-only the first. The rest are counted, and one summary line is logged when a send next
-succeeds or the client closes, so a stalled peer does not log a line per metric. A parent
+only the first. The rest are counted, and one summary line is logged when a send succeeds
+after REFUSAL_RUN_QUIET_MS (1 s) without a refusal, or when the client closes. A stalled peer
+therefore does not log a line per metric, and neither does one that drains slowly enough to
+complete older sends while newer ones are refused. A parent
 and its children share one run (_refusalRun), as they share the socket, so closing the
 parent reports a child's run.
 

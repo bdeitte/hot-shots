@@ -7,6 +7,7 @@ const helpers = require('./helpers/helpers.js');
 const { EventEmitter } = require('events');
 const net = require('net');
 const sinon = require('sinon');
+const { PassThrough } = require('stream');
 
 /**
  * Create an internal error with a code and message.
@@ -549,6 +550,24 @@ describe('#errorHandling', () => {
     });
   });
 
+  it('should log the failure of a multi-metric send with no callback or errorHandler', done => {
+    const stream = new PassThrough();
+    stream.destroy();
+    const client = createHotShotsClient({ protocol: 'stream', stream: stream }, 'client');
+    const originalConsoleError = console.error;
+    const logged = [];
+    console.error = msg => logged.push(String(msg));
+    client.increment(['one', 'two']);
+    setTimeout(() => {
+      console.error = originalConsoleError;
+      client.close(() => {
+        assert.strictEqual(logged.length, 2, `each failed metric should be logged, saw ${JSON.stringify(logged)}`);
+        logged.forEach(msg => assert.ok(msg.includes('Stream is destroyed'), msg));
+        done();
+      });
+    }, 20);
+  });
+
   describe('an errorHandler that sends a metric on every failure', () => {
     const originalConsoleError = console.error;
 
@@ -704,6 +723,31 @@ describe('#errorHandling', () => {
         }
       };
     };
+
+    it('should not recurse when the socket of an errorHandler\'s own metric cannot be created', done => {
+      const state = createResendingClient({
+        protocol: 'uds',
+        path: '/tmp/hot-shots-no-such-dir/no.sock',
+        maxBufferSize: 0
+      }, client => {
+        // The constructor reports its own failure before there is a client.
+        if (client) {
+          client.increment('from.handler');
+        }
+      });
+      state.handlerErrors.length = 0;
+      state.client.increment('app.metric');
+      setTimeout(() => {
+        console.error = originalConsoleError;
+        state.client.close(() => {
+          // The app metric's failed creation, its failed send, and the failed
+          // creation for the metric sent from that second report.
+          assert.strictEqual(state.handlerErrors.length, 3,
+            `errorHandler should be called a fixed number of times, saw ${state.handlerErrors.length}`);
+          done();
+        });
+      }, 50);
+    });
 
     it('should log a failed metric sent from a flush callback that runs inside errorHandler', done => {
       let ranInside = false;

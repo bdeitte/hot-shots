@@ -134,7 +134,8 @@ Parameters (specified as one object passed into hot-shots):
   with `includeDatadogTelemetry` enabled, count as `packets_dropped_queue`. A send
   with no callback, on a client with no `errorHandler`, reports its failure to the
   console. For a run of these refusals only the first is logged, and a count of
-  the rest is logged once sends succeed again or the client closes.
+  the rest is logged once a send succeeds after a second without a refusal, or
+  the client closes.
 
   A socket's pending bytes only fall when control returns to the event loop, so a
   synchronous loop of metrics accumulates its whole burst before any of it is
