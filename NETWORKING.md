@@ -27,7 +27,7 @@ flowchart TD
     AGG -.->|"flush interval"| E
     C --> D["send<br/>merge tags, append datadog<br/>container/external/cardinality fields"]
     D --> E["_send"]
-    E -->|"this.dnsError<br/>(set only by callers)"| ERR1["later tick: callback / errorHandler<br/>else throw"]
+    E -->|"this.dnsError<br/>(set only by callers)"| ERR1["later tick: callback / errorHandler<br/>else a single metric throws,<br/>an array send logs each failure"]
     E -->|"mock client"| MB["mockBuffer.push"]
     E -->|"maxBufferSize === 0"| SM["sendMessage"]
     E -->|"maxBufferSize > 0"| Q["enqueue → bufferHolder.buffer<br/>callback fires synchronously ('queued')"]
