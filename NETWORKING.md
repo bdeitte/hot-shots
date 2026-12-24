@@ -69,9 +69,8 @@ When a failure goes to the console, a run of queue-full refusals (QUEUE_FULL_COD
 only the first. The rest are counted, and one summary line is logged when a send succeeds
 after REFUSAL_RUN_QUIET_MS (1 s) without a refusal, or when the client closes. A stalled peer
 therefore does not log a line per metric, and neither does one that drains slowly enough to
-complete older sends while newer ones are refused. A parent
-and its children share one run (_refusalRun), as they share the socket, so closing the
-parent reports a child's run.
+complete older sends while newer ones are refused. A parent and its children share one run
+(_refusalRun), as they share the socket, so closing the parent reports a child's run.
 
 ## Invariants
 
@@ -102,7 +101,7 @@ cacheDns path resolves the hostname with dns.lookup directly, so with cacheDns a
 lookup only sees the resolved address.
 
 Without cacheDns, a hostname costs a dns.lookup per packet. With cacheDns (cacheDnsTtl,
-default 60000 ms), this sits in front of the socket:
+default 60000 ms), lib/dnsCache.js sits in front of the socket:
 
 ```mermaid
 flowchart TD
@@ -113,12 +112,12 @@ flowchart TD
     CANC -->|no| WARM{"address cached?"}
     WARM -->|yes| W1["sendToSocket(cached address)"]
     W1 --> STALE{"past cacheDnsTtl, no lookup<br/>in flight, not cooling down?"}
-    STALE -->|yes| RL["startLookup (background refresh)"]
+    STALE -->|yes| RL["start a lookup (background refresh)"]
     WARM -->|no| COOL{"no lookup in flight<br/>and cooling down?"}
     COOL -->|yes| C2["failLater: HOTSHOTS_DNS_COOLDOWN"]
     COOL -->|no| PUSH["queue the send; past 1000,<br/>drop the oldest: HOTSHOTS_DNS_QUEUE_FULL"]
     PUSH --> LK{"lookup in flight?"}
-    LK -->|no| CL["startLookup (cold start)"]
+    LK -->|no| CL["start a lookup (cold start)"]
 ```
 
 - Cold: sends queue behind one shared lookup. A failed lookup fails the whole queue with the
@@ -252,8 +251,8 @@ flowchart TD
 udsRetryOptions defaults: retries 3, retryDelayMs 100, maxRetryDelayMs 1000, backoffFactor
 2. A send waiting out a backoff stays counted in messagesInFlight. retries caps attempts per
 send, not sends retrying at once, so at most UDS_MAX_PENDING_RETRIES (1000) can wait. Past
-that the oldest is dropped with HOTSHOTS_UDS_RETRY_QUEUE_FULL. close() abandons the waiting
-retries with HOTSHOTS_UDS_RETRY_CANCELLED.
+that the oldest is dropped with HOTSHOTS_UDS_RETRY_QUEUE_FULL. Closing the socket, for close()
+or a replacement, abandons the waiting retries with HOTSHOTS_UDS_RETRY_CANCELLED.
 
 Retry and replacement are separate. Retry fires on congestion or an EAGAIN code.
 Replacement fires on constants.udsErrors(), which lists negative numeric errnos, since
@@ -365,7 +364,7 @@ two marked below, where code keeps the resolver's own code, such as ENOTFOUND.
 | HOTSHOTS_DNS_LOOKUP_FAILED (code stays the resolver's) | udp | the lookup failed: a cold or refreshing cacheDns lookup, or a per-packet one. Also set on a send refused because this.dnsError is set, which telemetry does not count | writer |
 | HOTSHOTS_DNS_CANCELLED | udp (cacheDns) | queued behind a lookup, cancelled by close() | queue |
 | HOTSHOTS_DNS_CLOSED | udp (cacheDns) | send arrived after close() latched the queue shut | queue |
-| HOTSHOTS_UDS_RETRY_CANCELLED | uds | a retry was waiting out its backoff when close() ran | queue |
+| HOTSHOTS_UDS_RETRY_CANCELLED | uds | a retry was waiting out its backoff when its socket was closed or replaced | queue |
 | HOTSHOTS_UDS_RETRY_QUEUE_FULL | uds | 1000 sends already waiting out a retry backoff; oldest dropped | queue |
 | HOTSHOTS_WRITE_QUEUE_FULL | tcp, stream | over maxPendingWriteBytes, and not below the lowest backlog of the turns before | queue |
 | HOTSHOTS_SOCKET_NOT_CREATED | any (recreated on tcp/uds only) | no socket to write to, because creating or recreating it failed | writer |
