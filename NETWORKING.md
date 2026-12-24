@@ -80,7 +80,7 @@ These hold for every transport and explain most of the non-obvious code.
 
 | Invariant | Why |
 |---|---|
-| A send failure never calls back on the send's own stack frame (failLater) | A callback that sends a metric when a send fails would otherwise recurse until RangeError against an always-failing path. dgram and net errors already arrive on a later tick. Transport refusals, unix-dgram's synchronous callback, and sends Client refuses before reaching a transport (failSendLater) all go through failLater |
+| A send failure never calls back on the send's own stack frame (failLater) | A callback that sends a metric when a send fails would otherwise recurse until RangeError against an always-failing path. dgram and net errors already arrive on a later tick. Transport refusals, unix-dgram's synchronous callback, and sends Client refuses before reaching a transport (failUnsent) all go through failLater |
 | Every queued send is called back exactly once | close() waits for messagesInFlight to reach 0, and a lost callback hangs it |
 | A user callback that throws never escapes a fan-out (invokeCallback) | It would abandon the rest of the batch, or the close itself |
 | Every transport caps its in-memory queue | A gone peer would otherwise grow it without bound. See the Queue cap row in [Transport comparison](#transport-comparison) |

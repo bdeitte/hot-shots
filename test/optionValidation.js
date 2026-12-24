@@ -129,6 +129,21 @@ describe('#optionValidation', () => {
 
   });
 
+  describe('maxPendingWriteBytes', () => {
+    ['65536', 0, -1, NaN].forEach(invalid => {
+      it(`warns and uses the default for ${typeof invalid} ${invalid}`, () => {
+        const client = new StatsD({ maxPendingWriteBytes: invalid, mock: true });
+        assert.ok(warnedAbout('\'maxPendingWriteBytes\''));
+        assert.strictEqual(client.maxPendingWriteBytes, undefined);
+      });
+    });
+
+    it('does not warn for valid values, including Infinity', () => {
+      [1, Infinity, undefined, null].forEach(valid => new StatsD({ maxPendingWriteBytes: valid, mock: true }));
+      assert.strictEqual(warnedAbout('\'maxPendingWriteBytes\''), false);
+    });
+  });
+
   describe('per-call sampleRate', () => {
     it('silently falls back to client sampleRate when per-call sampleRate is 0 (positional)', () => {
       const client = new StatsD({ mock: true });

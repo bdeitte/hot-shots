@@ -99,22 +99,6 @@ describe('#transportBackpressure', () => {
       });
     });
 
-    ['65536', 0, -1, NaN].forEach(invalid => {
-      it(`logs an invalid maxPendingWriteBytes of ${typeof invalid} ${invalid} and uses the default`, () => {
-        const logged = [];
-        sinon.stub(console, 'error').callsFake(msg => logged.push(String(msg)));
-        statsd = createHotShotsClient({
-          protocol: 'stream',
-          stream: new PassThrough(),
-          maxPendingWriteBytes: invalid
-        }, 'client');
-        console.error.restore();
-        assert.strictEqual(logged.length, 1, `saw ${JSON.stringify(logged)}`);
-        assert.ok(logged[0].includes('maxPendingWriteBytes'), logged[0]);
-        assert.strictEqual(statsd.maxPendingWriteBytes, undefined);
-      });
-    });
-
     it('stops buffering past MAX_PENDING_WRITE_BYTES when a tcp connect never completes', done => {
       const realConnect = net.connect;
       let socket = null;

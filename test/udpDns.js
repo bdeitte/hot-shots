@@ -1164,10 +1164,8 @@ describe('#udpDns', () => {
             assert.ok(error, 'a send during the cooldown should fail rather than queue');
             assert.ok(error.message.includes('recently failed'),
               `expected a cooldown message, got: ${error.message}`);
-            assert.strictEqual(statsd.socket.getDnsPendingCount(), 0,
-              'nothing should be left queued behind a lookup that is not running');
             assert.strictEqual(statsd.messagesInFlight, 0,
-              'messagesInFlight should drain back to 0');
+              'nothing should be left queued behind a lookup that is not running');
             done();
           });
         });
@@ -1517,14 +1515,7 @@ describe('#udpDns', () => {
 
         const cap = constants.DNS_MAX_PENDING;
         const resendBudget = 20;
-        const state = { maxPending: 0, reentrantSent: 0, finished: false };
-
-        const recordMax = () => {
-          const len = statsd.socket.getDnsPendingCount();
-          if (len > state.maxPending) {
-            state.maxPending = len;
-          }
-        };
+        const state = { stillQueued: 0, reentrantSent: 0 };
 
         // A drop callback that synchronously sends again, e.g. an errorHandler
         // that emits a metric on drop. On the old shift-then-callback-then-push
@@ -1533,16 +1524,12 @@ describe('#udpDns', () => {
         // The drop callback now fires on a deferred tick (see the recursion
         // regression test below), so this chain runs to completion - and this
         // test waits for that - before asserting and calling done().
-        //
-        // The cap entries left in the queue forever (dns.lookup never resolves)
-        // share this same callback, and close() now cancels them in afterEach
-        // (see task 4: Client.close() drains sends still queued behind a stuck
-        // lookup instead of orphaning them) - so this fires again after done()
-        // has already run. Guard so the extra cancellation callbacks are a
-        // no-op instead of a double done() call.
         const onDropped = error => {
-          recordMax();
           if (!error) {
+            return;
+          }
+          if (error.hotShotsCode === constants.DNS_CANCELLED_CODE) {
+            state.stillQueued++;
             return;
           }
           if (state.reentrantSent < resendBudget) {
@@ -1550,15 +1537,14 @@ describe('#udpDns', () => {
             statsd.send(`reentrant.${state.reentrantSent}`, {}, onDropped);
             return;
           }
-          if (state.finished) {
-            return;
-          }
-          state.finished = true;
           // The whole chain has run; assert on what it actually exercised, not
           // just that nothing blew up. A test that passes because the queue
           // never filled, or the drop path never fired, would be vacuous.
-          assert.strictEqual(state.maxPending, cap,
-            'the queue should have filled to exactly the cap');
+          // Cancelling calls back every send still queued before it returns.
+          const cancelled = new Error('cancelled');
+          cancelled.hotShotsCode = constants.DNS_CANCELLED_CODE;
+          statsd.socket.cancelPendingSends(cancelled);
+          assert.strictEqual(state.stillQueued, cap, 'the queue should hold exactly the cap');
           assert.ok(state.reentrantSent > 0, 'the reentrant drop path should have run');
           done();
         };
@@ -1567,7 +1553,6 @@ describe('#udpDns', () => {
         // reentrant chain above.
         for (let i = 0; i < cap + 1; i++) {
           statsd.send(`test.${i}`, {}, onDropped);
-          recordMax();
         }
       });
     });
@@ -1592,22 +1577,14 @@ describe('#udpDns', () => {
         // the chain terminates deterministically instead of resending forever
         // against the never-resolving lookup.
         const resendBudget = 5000;
-        const state = { maxPending: 0, reentrantSent: 0, finished: false };
+        const state = { stillQueued: 0, reentrantSent: 0 };
 
-        const recordMax = () => {
-          const len = statsd.socket.getDnsPendingCount();
-          if (len > state.maxPending) {
-            state.maxPending = len;
-          }
-        };
-
-        // See the equivalent guard in the test above: the cap entries left in
-        // the queue forever share this callback, and close() (afterEach) now
-        // cancels them instead of orphaning them, so this can fire again after
-        // done() has already run.
         const onDropped = error => {
-          recordMax();
           if (!error) {
+            return;
+          }
+          if (error.hotShotsCode === constants.DNS_CANCELLED_CODE) {
+            state.stillQueued++;
             return;
           }
           if (state.reentrantSent < resendBudget) {
@@ -1615,22 +1592,20 @@ describe('#udpDns', () => {
             statsd.send(`reentrant.${state.reentrantSent}`, {}, onDropped);
             return;
           }
-          if (state.finished) {
-            return;
-          }
-          state.finished = true;
           // Reaching here at all (without a RangeError further up the stack,
           // and within the test's timeout) is the regression check: the
           // deferred scheduling must have kept this from recursing.
-          assert.strictEqual(state.maxPending, cap,
-            'the queue should have filled to exactly the cap');
+          // Cancelling calls back every send still queued before it returns.
+          const cancelled = new Error('cancelled');
+          cancelled.hotShotsCode = constants.DNS_CANCELLED_CODE;
+          statsd.socket.cancelPendingSends(cancelled);
+          assert.strictEqual(state.stillQueued, cap, 'the queue should hold exactly the cap');
           assert.ok(state.reentrantSent > 0, 'the reentrant drop path should have run');
           done();
         };
 
         for (let i = 0; i < cap + 1; i++) {
           statsd.send(`test.${i}`, {}, onDropped);
-          recordMax();
         }
       });
     }).timeout(9000);
@@ -1975,7 +1950,7 @@ describe('#udpDns', () => {
         for (let i = 0; i < 5; i++) {
           statsd.increment(`queued.${i}`);
         }
-        assert.strictEqual(statsd.socket.getDnsPendingCount(), 5, 'all five sends should be queued behind the lookup');
+        assert.strictEqual(statsd.messagesInFlight, 5, 'all five sends should be queued behind the lookup');
 
         statsd.close(closeError => {
           setImmediate(() => {

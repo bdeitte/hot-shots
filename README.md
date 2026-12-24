@@ -89,29 +89,11 @@ Parameters (specified as one object passed into hot-shots):
 * `tagPrefix`:   Prefix tag list with character `default: '#'`. Note does not work with `telegraf` option.
 * `tagSeparator`: Separate tags with character `default: ','`. Note does not work with `telegraf` option.
 * `globalize`:   Expose this StatsD instance globally. `default: false`
-* `cacheDns`:    Caches dns lookup to `host` for `cacheDnsTtl`, only used
-  when protocol is `udp`, `default: false`. Concurrent sends share a single
-  lookup, and a send past the TTL goes out immediately on the stale address
-  while one refresh runs in the background. A failed lookup waits
-  before the next attempt rather than retrying on every send: one second after the
-  first failure, doubling with each consecutive failure, capped at five seconds.
-  Only an incoming send retries the lookup, so the wait is also how long the
-  client keeps refusing after the resolver recovers.
-  During that wait a client with a cached address keeps using it, while one that
-  has never resolved an address fails its sends. Those failures keep the
-  resolver's own error code, such as `ENOTFOUND`, so an existing `errorHandler`
-  keeps matching through a failure streak; the refusal is marked with
-  `hotShotsCode` set to `HOTSHOTS_DNS_COOLDOWN`. A send whose lookup actually
-  failed also keeps the resolver's code and carries `hotShotsCode` set to
-  `HOTSHOTS_DNS_LOOKUP_FAILED`. Neither stops `close()` from closing the socket. A
-  successful lookup resets the streak. A failed refresh is reported once per
-  failure streak via `errorHandler`, or `console.error` if none is set, with
-  `hotShotsCode` set to `HOTSHOTS_DNS_LOOKUP_FAILED`.
-  hot-shots pins lookups to the socket's address family, so a `udp4` client
-  never resolves a hostname to an IPv6 address it cannot send to. Without
-  `cacheDns`, a hostname `host` is looked up before every packet, and each lookup
-  registers as an async operation that APM tools report as a span. When `host` is
-  an IP address or is left unset, hot-shots performs no DNS lookups either way.
+* `cacheDns`:    Caches dns lookups of `host` for `cacheDnsTtl`, only used when protocol is `udp`, `default: false`. Without it, a hostname `host` is looked up before every packet, and APM tools report each lookup as a span. An IP address or an unset `host` is never looked up either way.
+  * Past the TTL, a send still goes out at once on the old address while one refresh runs in the background. A failed refresh keeps the old address, and is reported to `errorHandler` or the console once per run of failures.
+  * With no address yet, a failed lookup fails the sends waiting on it, and further sends are refused for one to five seconds before another lookup is tried. These errors keep the resolver's own `code`, such as `ENOTFOUND`, with a `HOTSHOTS_*` code on `hotShotsCode`.
+
+  See [NETWORKING.md](https://github.com/bdeitte/hot-shots/blob/main/NETWORKING.md#udp) for details.
 * `cacheDnsTtl`: time-to-live of dns lookups in milliseconds, when `cacheDns` is enabled. `default: 60000`
 * `mock`:        Create a mock StatsD instance, using a mock transport that doesn't create real sockets.
   Stats are not sent to the server but can be read from mockBuffer for testing.  Note that
