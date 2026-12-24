@@ -568,6 +568,30 @@ describe('#errorHandling', () => {
     }, 20);
   });
 
+  it('should log every metric of a multi-metric send rather than throw when dnsError is set', done => {
+    const client = createHotShotsClient({ host: '127.0.0.1', port: 8125 }, 'client');
+    const originalConsoleError = console.error;
+    const logged = [];
+    client.dnsError = new Error('dns boom');
+    console.error = msg => logged.push(String(msg));
+    let thrown = null;
+    try {
+      client.increment(['one', 'two']);
+    } catch (err) {
+      thrown = err;
+    }
+    setTimeout(() => {
+      console.error = originalConsoleError;
+      client.dnsError = null;
+      client.close(() => {
+        assert.strictEqual(thrown, null, `the send should not throw, threw ${thrown}`);
+        assert.strictEqual(logged.length, 2, `each failed metric should be logged, saw ${JSON.stringify(logged)}`);
+        logged.forEach(msg => assert.ok(msg.includes('dns boom'), msg));
+        done();
+      });
+    }, 20);
+  });
+
   describe('an errorHandler that sends a metric on every failure', () => {
     const originalConsoleError = console.error;
 
