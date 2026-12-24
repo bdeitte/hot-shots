@@ -686,6 +686,65 @@ describe('#errorHandling', () => {
       }, wait);
     };
 
+    it('should pass a failed metric sent on another client to that client\'s own errorHandler', done => {
+      const backupErrors = [];
+      const backup = createHotShotsClient({
+        host: '127.0.0.1',
+        port: 8125,
+        errorHandler: err => backupErrors.push(err.message)
+      }, 'client');
+      const restoreBackup = failEverySend(backup);
+      const state = createResendingClient({}, () => backup.increment('primary.failed'));
+      const restoreSends = failEverySend(state.client);
+      state.client.increment('app.metric');
+      settleAndClose(state, restoreSends, 50, messages => {
+        restoreBackup();
+        backup.close(() => {
+          assert.strictEqual(messages.length, 1);
+          assert.deepStrictEqual(backupErrors, ['Error sending hot-shots message: Error: agent down']);
+          done();
+        });
+      });
+    });
+
+    [
+      { name: 'one metric', stat: 'from.backup' },
+      { name: 'a multi-metric send', stat: ['from.backup', 'from.backup.too'] }
+    ].forEach(({ name, stat }) => {
+      [
+        { failure: 'a transport that keeps failing', breakSends: failEverySend },
+        { failure: 'a missing socket', breakSends: removeSocket }
+      ].forEach(({ failure, breakSends }) => {
+        it(`should not loop when two errorHandlers each send ${name} on the other client, with ${failure}`, done => {
+          let backupCalls = 0;
+          const state = createResendingClient({}, () => backup.increment('from.primary'));
+          const backup = createHotShotsClient({
+            host: '127.0.0.1',
+            port: 8125,
+            errorHandler: () => {
+              backupCalls++;
+              if (backupCalls < 50) {
+                state.client.increment(stat);
+              }
+            }
+          }, 'client');
+          const restoreBackup = breakSends(backup);
+          const restoreSends = breakSends(state.client);
+          state.client.increment('app.metric');
+          settleAndClose(state, restoreSends, 100, messages => {
+            restoreBackup();
+            backup.close(() => {
+              assert.strictEqual(messages.length, 1, `the primary's errorHandler ran ${messages.length} times`);
+              assert.strictEqual(backupCalls, 1, `the backup's errorHandler ran ${backupCalls} times`);
+              assert.strictEqual(state.logged.length, 1,
+                `the last failure should be logged, saw ${JSON.stringify(state.logged)}`);
+              done();
+            });
+          });
+        });
+      });
+    });
+
     [
       { name: 'a transport that keeps failing', failure: 'agent down', breakSends: failEverySend },
       { name: 'a missing socket', failure: 'Socket not created properly', breakSends: removeSocket }

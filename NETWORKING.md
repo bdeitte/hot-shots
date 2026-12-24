@@ -52,10 +52,12 @@ Every send converges on sendMessage. It:
   socket replacement
 
 A failure goes to the send's callback, else errorHandler, else console.error plus an
-'error' emit on the socket. A send that found no socket is only logged. So is a send made
-inside an errorHandler call with no callback of its own (helpers.isInsideErrorHandler), so
-a handler that sends a metric on every failure cannot loop. The check is only whether an
-errorHandler is on the stack when the send reaches sendMessage:
+'error' emit on the socket. A send that found no socket is only logged. So is a send with no
+callback that the same errorHandler made, so a handler that sends a metric on every failure
+cannot loop. A handler can send on another client, whose own errorHandler still gets the
+failure. Each send keeps the list of handlers that led to it (helpers.getActiveErrorHandlers),
+so two handlers that send on each other's client cannot loop either. The list holds the
+handlers on the stack when the send reaches sendMessage:
 
 - A flush the handler causes, by calling flush() or overflowing the buffer, is logged too,
   even when it holds app metrics.
