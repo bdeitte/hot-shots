@@ -1,5 +1,7 @@
 const assert = require('assert');
 const helpers = require('./helpers/helpers.js');
+const sinon = require('sinon');
+const { PassThrough } = require('stream');
 
 const closeAll = helpers.closeAll;
 const createServer = helpers.createServer;
@@ -124,6 +126,25 @@ describe('#enqueueCallback', () => {
         onCallingFrame = false;
       });
     });
+  });
+
+  it('still delivers send failures after a fake clock is restored with one queued', done => {
+    const stream = new PassThrough();
+    stream.destroy();
+    statsd = createHotShotsClient({ protocol: 'stream', stream: stream }, 'client');
+    const calledBack = [];
+    const clock = sinon.useFakeTimers();
+    try {
+      statsd.increment('during.fake.clock', 1, () => calledBack.push('during'));
+    } finally {
+      // Never ticked, so whatever was scheduled on it is lost.
+      clock.restore();
+    }
+    statsd.increment('after.restore', 1, () => calledBack.push('after'));
+    setTimeout(() => {
+      assert.deepStrictEqual(calledBack, ['during', 'after']);
+      done();
+    }, 20);
   });
 
   it('delivers a missing-socket failure on a later tick', done => {
