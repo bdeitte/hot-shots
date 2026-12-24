@@ -26,6 +26,95 @@ describe('#transportBackpressure', () => {
   });
 
   describe('unbounded write buffering', () => {
+    let skippedMs;
+
+    beforeEach(() => {
+      skippedMs = 0;
+      const realNow = performance.now.bind(performance);
+      sinon.stub(performance, 'now').callsFake(() => realNow() + skippedMs);
+    });
+
+    afterEach(() => sinon.restore());
+
+    /**
+     * Moves the clock the write cap reads past its grace period, after which a
+     * socket still over the cap refuses sends.
+     * @returns {void}
+     */
+    const passGracePeriod = () => {
+      skippedMs += constants.WRITE_QUEUE_GRACE_MS;
+    };
+
+    it('accepts sends while a peer is still taking a burst that went over the cap', done => {
+      const refused = [];
+      // Like a socket, takes everything queued as one batch and reports
+      // progress only once the whole batch is done.
+      const stream = new Writable({
+        write: (chunk, encoding, callback) => setTimeout(callback, 50),
+        writev: (chunks, callback) => setTimeout(callback, 50)
+      });
+      statsd = createHotShotsClient({
+        protocol: 'stream',
+        stream: stream,
+        maxPendingWriteBytes: 64 * 1024,
+        errorHandler: err => refused.push(err.code || err.message)
+      }, 'client');
+
+      const big = 'x'.repeat(64 * 1024);
+      for (let i = 0; i < 5; i++) {
+        statsd.increment(`${big}.${i}`);
+      }
+      setTimeout(() => {
+        const pending = stream.writableLength;
+        statsd.increment('sent.during.the.flush');
+        setTimeout(() => {
+          assert.ok(pending > 64 * 1024, `the burst should still be over the cap, saw ${pending}`);
+          assert.deepStrictEqual(refused, []);
+          done();
+        }, 10);
+      }, 10);
+    });
+
+    it('never refuses a send when maxPendingWriteBytes is Infinity', done => {
+      const stream = new PassThrough();
+      const refused = [];
+      statsd = createHotShotsClient({
+        protocol: 'stream',
+        stream: stream,
+        maxPendingWriteBytes: Infinity,
+        errorHandler: err => refused.push(err.code || err.message)
+      }, 'client');
+      const big = 'x'.repeat(64 * 1024);
+      for (let i = 0; i < 40; i++) {
+        statsd.increment(`${big}.${i}`);
+      }
+      setImmediate(() => {
+        passGracePeriod();
+        statsd.increment('one.more');
+        setImmediate(() => {
+          stream.resume();
+          assert.deepStrictEqual(refused, []);
+          done();
+        });
+      });
+    });
+
+    ['65536', 0, -1, NaN].forEach(invalid => {
+      it(`logs an invalid maxPendingWriteBytes of ${typeof invalid} ${invalid} and uses the default`, () => {
+        const logged = [];
+        sinon.stub(console, 'error').callsFake(msg => logged.push(String(msg)));
+        statsd = createHotShotsClient({
+          protocol: 'stream',
+          stream: new PassThrough(),
+          maxPendingWriteBytes: invalid
+        }, 'client');
+        console.error.restore();
+        assert.strictEqual(logged.length, 1, `saw ${JSON.stringify(logged)}`);
+        assert.ok(logged[0].includes('maxPendingWriteBytes'), logged[0]);
+        assert.strictEqual(statsd.maxPendingWriteBytes, undefined);
+      });
+    });
+
     it('stops buffering past MAX_PENDING_WRITE_BYTES when a tcp connect never completes', done => {
       const realConnect = net.connect;
       let socket = null;
@@ -59,15 +148,15 @@ describe('#transportBackpressure', () => {
         }
       };
 
-      // The first burst is not refused: it is one synchronous pass, which the
-      // gate deliberately does not treat as a stalled peer. It is what puts the
-      // socket over the cap.
+      // The first burst is what puts the socket over the cap. It is not refused,
+      // since the grace period starts with it.
       burst();
 
-      // A turn later the connect still has not completed and nothing has
-      // drained, so the gate settles and this burst is refused. Without that,
-      // every further metric would be retained in the socket forever.
+      // The connect still has not completed once the grace period is over, so
+      // this burst is refused. Without that, every further metric would be
+      // retained in the socket forever.
       setImmediate(() => {
+        passGracePeriod();
         const afterFirstBurst = socket.writableLength;
         burst();
 
@@ -180,8 +269,8 @@ describe('#transportBackpressure', () => {
     }).timeout(20000);
 
     /**
-     * Writes roughly 320 KB into an unread stream, yields so the gate can
-     * settle, then reports whether one further send is refused.
+     * Writes roughly 320 KB into an unread stream, waits out the
+     * grace period, then reports whether one further send is refused.
      * @param {Object} opts - extra client options
      * @param {Function} callback - called with the refusal error, or null
      * @returns {void}
@@ -200,6 +289,7 @@ describe('#transportBackpressure', () => {
       }
 
       setImmediate(() => {
+        passGracePeriod();
         statsd.increment('one.more', 1, err => callback(err || null));
         // The refuse-or-write decision was made synchronously above. Start
         // reading only now, so a write that was accepted can actually complete
@@ -242,6 +332,7 @@ describe('#transportBackpressure', () => {
           statsd.increment(`${big}.${i}`);
         }
         setImmediate(() => {
+          passGracePeriod();
           const concat = sinon.spy(Buffer, 'concat');
           const onRefused = err => {
             try {
@@ -274,8 +365,9 @@ describe('#transportBackpressure', () => {
       };
       statsd = createHotShotsClient({ protocol: 'stream', stream: stream }, 'client');
       statsd.increment('first', 1, firstErr => {
-        // Sent a turn later, by when a stream judged over the cap would be refused.
+        // Sent once a stream judged over the cap would be refused.
         setImmediate(() => {
+          passGracePeriod();
           statsd.increment('second', 1, secondErr => {
             try {
               assert.ifError(firstErr);
@@ -319,6 +411,8 @@ describe('#transportBackpressure', () => {
        * @returns {void}
        */
       const sendEachTurn = turn => {
+        // Half the grace period a turn, so it runs out two turns over the cap.
+        skippedMs += constants.WRITE_QUEUE_GRACE_MS / 2;
         for (let i = 0; i < 50; i++) {
           statsd.increment(name);
         }
@@ -390,10 +484,10 @@ describe('#transportBackpressure', () => {
         statsd.increment(`${big}.${i}`);
       }
 
-      // Refusals only begin once the socket has been over the cap across an
-      // event-loop turn without draining, so that nothing refuses a synchronous
-      // burst at a healthy peer. Yield before the send that must be refused.
+      // Refusals only begin once the socket has been over the cap for the grace
+      // period, so that nothing refuses a burst at a healthy peer.
       setImmediate(() => {
+        passGracePeriod();
         statsd.increment('one.past.the.cap', 1, err => {
           assert.ok(err, 'the send past the cap should fail');
           assert.strictEqual(err.code, constants.WRITE_QUEUE_FULL_CODE);
@@ -428,23 +522,22 @@ describe('#transportBackpressure', () => {
         statsd.increment(`${big}.${i}`);
       }
 
-      // A turn later the gate refuses, and every one of these has no callback,
-      // so each refusal falls through to the console fallback.
+      // Past the grace period, and with no callback, each refusal falls through
+      // to the console fallback.
       setImmediate(() => {
+        passGracePeriod();
         for (let i = 0; i < 1000; i++) {
           statsd.increment('refused.metric');
         }
         setTimeout(() => {
           const duringStall = logged.length;
           const emittedDuringStall = emitted.count;
-          // Only the clock the run is timed with. Reading lets the accepted
-          // writes complete, which ends a run that has been quiet long enough.
-          const later = performance.now() + constants.REFUSAL_RUN_QUIET_MS;
-          const clock = sinon.stub(performance, 'now').returns(later);
+          // Reading lets the accepted writes complete, which ends a run that
+          // has been quiet long enough.
+          skippedMs += constants.REFUSAL_RUN_QUIET_MS;
           stream.resume();
           setTimeout(() => {
             console.error = originalConsoleError;
-            clock.restore();
             assert.strictEqual(duringStall, 1,
               `the first refusal should be logged and the rest held back, saw ${duringStall}: ` +
               `${JSON.stringify(logged.slice(0, 3))}`);
@@ -463,7 +556,8 @@ describe('#transportBackpressure', () => {
 
     it('logs one run of refusals for a stream that drains slowly throughout', done => {
       // Completes one write per event-loop turn, so older writes keep
-      // succeeding while newer ones are refused.
+      // succeeding while newer ones are refused. The backlog falls back under
+      // the cap now and then, which starts a new grace period with no refusals.
       const stream = new Writable({
         highWaterMark: 1,
         write: (chunk, encoding, callback) => {
@@ -486,6 +580,7 @@ describe('#transportBackpressure', () => {
        * @returns {void}
        */
       const sendEachTurn = turnsLeft => {
+        skippedMs += constants.WRITE_QUEUE_GRACE_MS / 2;
         for (let i = 0; i < 50; i++) {
           client.increment('slow.metric');
         }
@@ -520,9 +615,10 @@ describe('#transportBackpressure', () => {
         client.increment(`${big}.${i}`);
       }
 
-      // A turn later the gate refuses. The stream is never read, so no send
+      // Refused past the grace period. The stream is never read, so no send
       // succeeds and the run only ends with close().
       setImmediate(() => {
+        passGracePeriod();
         for (let i = 0; i < 1000; i++) {
           client.increment('refused.metric');
         }
@@ -557,6 +653,7 @@ describe('#transportBackpressure', () => {
       }
 
       setImmediate(() => {
+        passGracePeriod();
         for (let i = 0; i < 1000; i++) {
           child.increment('refused.metric');
         }
@@ -596,16 +693,16 @@ describe('#transportBackpressure', () => {
         }
       };
 
-      // The first burst puts the stream well past the cap. None of it is refused:
-      // a synchronous burst has not had a chance to drain yet, so the gate does
-      // not treat it as a stalled peer.
+      // The first burst puts the stream well past the cap. None of it is refused,
+      // since the grace period starts with it.
       burst(200);
 
-      // After a turn with nothing read from the stream, the gate settles and the
+      // With nothing read from the stream by the end of the grace period, the
       // second burst is refused. The refusal path increments messagesInFlight in
       // sendMessage and decrements it only when failLater's deferred batch runs,
       // which is where a drift would live.
       setImmediate(() => {
+        passGracePeriod();
         burst(200);
 
         // Start reading so the writes that did fit under the cap can flush and

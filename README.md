@@ -125,25 +125,7 @@ Parameters (specified as one object passed into hot-shots):
 
   In addition, tags from the `DD_TAGS` environment variable (or its legacy alias `DATADOG_TAGS`) are added to `globalTags`. For example `DD_TAGS=rack:1,team:core` adds `rack:1` and `team:core`. If the value contains no comma, whitespace is used as the separator instead, matching `dd-trace-js` and the Datadog Agent, so `DD_TAGS="env:staging service:my-service"` adds `env:staging` and `service:my-service`. These are applied before the `DD_ENV`/`DD_SERVICE`/`DD_VERSION` mapping above.
 * `maxBufferSize`: If larger than 0,  metrics will be buffered and only sent when the string length is greater than the size. `default: 0` for udp and tcp.  `default: 8192` for uds.
-* `maxPendingWriteBytes`: For `tcp` and `stream` clients, how many bytes may sit unflushed in the socket before further sends are refused. `default: 1048576` (1 MiB). A `stream` with no `writableLength` property is not capped.
-
-  hot-shots refuses sends once more than `maxPendingWriteBytes` has been waiting
-  to flush across an event-loop turn, unless the amount is steadily going down. Node
-  otherwise queues writes in memory without limit while a socket is connecting
-  or its peer is not keeping up. Refused sends fail with code `HOTSHOTS_WRITE_QUEUE_FULL` and,
-  with `includeDatadogTelemetry` enabled, count as `packets_dropped_queue`. A send
-  with no callback, on a client with no `errorHandler`, reports its failure to the
-  console. For a run of these refusals only the first is logged, and a count of
-  the rest is logged once a send succeeds after a second without a refusal, or
-  the client closes.
-
-  A socket's pending bytes only fall when control returns to the event loop, so a
-  synchronous loop of metrics accumulates its whole burst before any of it is
-  flushed, however fast the agent is reading. Requiring a turn to pass is what
-  keeps such a burst from being refused. The consequence is that one synchronous
-  burst is bounded by the application rather than by the cap. Sustained traffic
-  is bounded by the cap as normal, whether the peer has stopped reading or reads
-  more slowly than the application writes.
+* `maxPendingWriteBytes`: For `tcp` and `stream` clients, how many bytes may wait to flush in the socket. `default: 1048576` (1 MiB). A socket that stays over this for a second refuses further sends, with code `HOTSHOTS_WRITE_QUEUE_FULL`, until it is back under. This bounds memory when the receiver is unreachable or too slow. Raise it if you would rather buffer than drop, or set it to `Infinity` for no cap. See [NETWORKING.md](https://github.com/bdeitte/hot-shots/blob/main/NETWORKING.md#tcp) for details.
 * `bufferFlushInterval`: If buffering is in use, this is the time in ms to always flush any buffered metrics. `default: 1000`
 * `telegraf`:    Use Telegraf's StatsD line protocol, which is slightly different than the rest `default: false`
 * `sampleRate`:    Sends only a sample of data to StatsD for all StatsD methods.  Can be overridden at the method level. `default: 1`

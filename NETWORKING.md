@@ -67,7 +67,7 @@ errorHandler is on the stack when the send reaches sendMessage:
 
 When a failure goes to the console, a run of queue-full refusals (QUEUE_FULL_CODES) logs
 only the first. The rest are counted, and one summary line is logged when a send succeeds
-after REFUSAL_RUN_QUIET_MS (1 s) without a refusal, or when the client closes. A stalled peer
+after REFUSAL_RUN_QUIET_MS (5 s) without a refusal, or when the client closes. A stalled peer
 therefore does not log a line per metric, and neither does one that drains slowly enough to
 complete older sends while newer ones are refused. A parent and its children share one run
 (_refusalRun), as they share the socket, so closing the parent reports a child's run.
@@ -154,17 +154,19 @@ turns that off, such as with --no-network-family-autoselection.
 flowchart TD
     S["send(buf, cb, onFailNow)"] --> D{"socket.destroyed?"}
     D -->|yes| E1["onFailNow(err), then<br/>failLater: ERR_SOCKET_DESTROYED"]
-    D -->|no| W{"over maxPendingWriteBytes<br/>and not draining?"}
+    D -->|no| W{"over maxPendingWriteBytes<br/>for 1 s or more?"}
     W -->|yes| E2["failLater: HOTSHOTS_WRITE_QUEUE_FULL"]
     W -->|no| WR["socket.write(addEol(buf), cb)"]
 ```
 
 The write cap exists because Node queues writes without limit while a socket is connecting
-or its peer is not keeping up. The turn that first goes over maxPendingWriteBytes (default
-1 MiB) is never refused, so a synchronous burst to a healthy peer does not trip it. Each
-later turn over the cap is refused unless its backlog starts below the lowest any of them has
-started at (createWriteStallGate). A peer that reads, but more slowly than the application
-writes, is therefore refused too.
+or its peer is not keeping up. A socket that has stayed over maxPendingWriteBytes (default
+1 MiB, Infinity for no cap) for WRITE_QUEUE_GRACE_MS (1 s) refuses sends until its backlog is
+back under the cap (createWriteGate). Being over is not enough by itself: writableLength only
+falls once Node has flushed a whole batch, so a burst to a healthy peer stays counted in full
+for a while. Memory is therefore bounded by the cap plus what the application writes in the
+grace period. A burst too big for its peer to take within the grace period has the sends after
+it refused until it drains.
 
 ### Graceful restart
 
@@ -288,7 +290,7 @@ and close() behave as they do on a real transport.
 | Newline-terminated | no | yes | no | yes | n/a |
 | Default maxBufferSize | 0 | 0 | 8192 (also the max) | 0 | 0 |
 | DNS | per packet, or cached with cacheDns | at each connect, none for an IP literal or no host | n/a | n/a | n/a |
-| Queue cap | cacheDns lookup queue, 1000 | maxPendingWriteBytes for a turn | waiting retries, 1000 | maxPendingWriteBytes for a turn | none |
+| Queue cap | cacheDns lookup queue, 1000 | maxPendingWriteBytes, after 1 s over it | waiting retries, 1000 | maxPendingWriteBytes, after 1 s over it | none |
 | Retries | none | none | congestion / EAGAIN, per udsRetryOptions | none | none |
 | Socket replaced on error | no | yes | Linux and macOS only | no | no |
 | Socket recreated if missing | no | yes | yes | no | no |
@@ -366,7 +368,7 @@ two marked below, where code keeps the resolver's own code, such as ENOTFOUND.
 | HOTSHOTS_DNS_CLOSED | udp (cacheDns) | send arrived after close() latched the queue shut | queue |
 | HOTSHOTS_UDS_RETRY_CANCELLED | uds | a retry was waiting out its backoff when its socket was closed or replaced | queue |
 | HOTSHOTS_UDS_RETRY_QUEUE_FULL | uds | 1000 sends already waiting out a retry backoff; oldest dropped | queue |
-| HOTSHOTS_WRITE_QUEUE_FULL | tcp, stream | over maxPendingWriteBytes, and not below the lowest backlog of the turns before | queue |
+| HOTSHOTS_WRITE_QUEUE_FULL | tcp, stream | over maxPendingWriteBytes for 1 s or more | queue |
 | HOTSHOTS_SOCKET_NOT_CREATED | any (recreated on tcp/uds only) | no socket to write to, because creating or recreating it failed | writer |
 | HOTSHOTS_FLUSH_TIMEOUT | any | close() stopped waiting on the final flush, or flush(callback) on its flush | n/a |
 | ERR_SOCKET_DESTROYED | tcp | write attempted on a destroyed socket | writer |
