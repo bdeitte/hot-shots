@@ -437,10 +437,14 @@ describe('#transportBackpressure', () => {
         setTimeout(() => {
           const duringStall = logged.length;
           const emittedDuringStall = emitted.count;
-          // Reading lets the accepted writes complete, ending the run.
+          // Only the clock the run is timed with. Reading lets the accepted
+          // writes complete, which ends a run that has been quiet long enough.
+          const later = performance.now() + constants.REFUSAL_RUN_QUIET_MS;
+          const clock = sinon.stub(performance, 'now').returns(later);
           stream.resume();
           setTimeout(() => {
             console.error = originalConsoleError;
+            clock.restore();
             assert.strictEqual(duringStall, 1,
               `the first refusal should be logged and the rest held back, saw ${duringStall}: ` +
               `${JSON.stringify(logged.slice(0, 3))}`);
@@ -455,6 +459,50 @@ describe('#transportBackpressure', () => {
           }, 100);
         }, 50);
       });
+    });
+
+    it('logs one run of refusals for a stream that drains slowly throughout', done => {
+      // Completes one write per event-loop turn, so older writes keep
+      // succeeding while newer ones are refused.
+      const stream = new Writable({
+        highWaterMark: 1,
+        write: (chunk, encoding, callback) => {
+          setImmediate(callback);
+        }
+      });
+      const client = createHotShotsClient({
+        protocol: 'stream',
+        stream: stream,
+        maxPendingWriteBytes: 2000
+      }, 'client');
+
+      const originalConsoleError = console.error;
+      const logged = [];
+      console.error = msg => logged.push(String(msg));
+
+      /**
+       * Sends far more each turn than the one write a turn that drains.
+       * @param {number} turnsLeft - the turns still to send on
+       * @returns {void}
+       */
+      const sendEachTurn = turnsLeft => {
+        for (let i = 0; i < 50; i++) {
+          client.increment('slow.metric');
+        }
+        if (turnsLeft > 0) {
+          setImmediate(() => sendEachTurn(turnsLeft - 1));
+          return;
+        }
+        client.close(() => {
+          console.error = originalConsoleError;
+          const refusals = logged.filter(msg => msg.includes('waiting to flush'));
+          const summaries = logged.filter(msg => msg.includes('more metrics'));
+          assert.strictEqual(refusals.length, 1, `one refusal should be logged, saw ${refusals.length}`);
+          assert.strictEqual(summaries.length, 1, `one summary should be logged, saw ${summaries.length}`);
+          done();
+        });
+      };
+      sendEachTurn(300);
     });
 
     it('logs the count of held-back refusals when the client closes during the run', done => {
