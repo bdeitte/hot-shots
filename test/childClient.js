@@ -324,6 +324,18 @@ describe('#childClient', () => {
     });
   });
 
+  it('should send from a client built directly with isChild', done => {
+    server = createServer('udp', opts => {
+      const direct = new StatsD(Object.assign(opts, { isChild: true, bufferHolder: { buffer: '' } }));
+      direct.increment('direct', 1, error => {
+        direct.close(() => {
+          assert.ok(!error, `the send should succeed, saw ${error}`);
+          done();
+        });
+      });
+    });
+  });
+
   // A child builds a socket of its own when its parent has none, as after the
   // parent's transport creation failed. It must build it the way the parent's
   // was built.
