@@ -147,6 +147,23 @@ describe('#enqueueCallback', () => {
     }, 20);
   });
 
+  it('delivers a send failure queued on a fake clock that is restored, with no later sends', done => {
+    const stream = new PassThrough();
+    stream.destroy();
+    statsd = createHotShotsClient({ protocol: 'stream', stream: stream }, 'client');
+    let calledBack = 0;
+    const clock = sinon.useFakeTimers();
+    try {
+      statsd.increment('only.send', 1, () => calledBack++);
+    } finally {
+      clock.restore();
+    }
+    setTimeout(() => {
+      assert.strictEqual(calledBack, 1);
+      done();
+    }, 20);
+  });
+
   it('delivers a missing-socket failure on a later tick', done => {
     server = createServer('udp', opts => {
       const client = createHotShotsClient(opts, 'client');
