@@ -206,8 +206,8 @@ the failed replacement. Three paths call it:
   its socket destroyed, and the uds transport when a first attempt fails without a retry.
   It runs for every client, with or without an errorHandler, and replaces the socket before
   the rest of a synchronous burst is sent. The failed send itself still fails.
-- handleCallback, for a failed send with a callback or errorHandler, unless replaceSocketNow
-  already ran for it.
+- handleCallback, for a failed send with a callback or errorHandler. When replaceSocketNow
+  already ran for the send, the rate limit makes this a no-op.
 
 The rules:
 
@@ -220,8 +220,8 @@ The rules:
   replacement. Counting failed attempts in the rate limit means a failing send inside the
   limit only fails, rather than trying again and producing two more reports.
 - A failure with no callback or errorHandler is emitted on the socket that made the send,
-  even if it was just replaced. When replaceSocketNow already ran, the error is marked
-  (markReplacementTried) so that socket's own listener does not replace it again.
+  even if it was just replaced. The rate limit keeps that socket's own listener from
+  replacing it again.
 - A child on its parent's socket never adds a listener to it. It reads the socket through
   the socket getter, and protocolErrorHandler walks up to the client that owns the socket.
   The parent and all its children then move to the new socket together, rather than each
