@@ -581,7 +581,80 @@ describe('#transportBackpressure', () => {
           done();
         });
       };
-      sendEachTurn(300);
+      // Under REFUSAL_LOG_INTERVAL_MS in all, so only close logs a count.
+      sendEachTurn(100);
+    });
+
+    it('logs a run of refused writes once when errorHandler makes multi-metric sends', done => {
+      const stream = new PassThrough();
+      const logged = [];
+      const client = createHotShotsClient({
+        protocol: 'stream',
+        stream: stream,
+        maxPendingWriteBytes: 1000,
+        errorHandler: () => client.increment(['from.handler.a', 'from.handler.b'])
+      }, 'client');
+      const originalConsoleError = console.error;
+      console.error = msg => logged.push(String(msg));
+
+      client.increment('x'.repeat(64 * 1024));
+      client.increment('starts.the.grace.period');
+      setImmediate(() => {
+        passGracePeriod();
+        for (let i = 0; i < 20; i++) {
+          client.increment('refused.metric');
+        }
+        setTimeout(() => {
+          const refusals = logged.filter(msg => msg.includes('sent from inside errorHandler'));
+          client.close(() => {
+            console.error = originalConsoleError;
+            assert.strictEqual(refusals.length, 1,
+              `the handler's refused sends should be logged once, saw ${refusals.length}`);
+            done();
+          });
+        }, 50);
+      });
+    });
+
+    it('logs a count every REFUSAL_LOG_INTERVAL_MS while a peer stays stalled', done => {
+      const stream = new PassThrough();
+      const logged = [];
+      const client = createHotShotsClient({
+        protocol: 'stream',
+        stream: stream,
+        maxPendingWriteBytes: 1000
+      }, 'client');
+      const originalConsoleError = console.error;
+      console.error = msg => logged.push(String(msg));
+
+      client.increment('x'.repeat(64 * 1024));
+      client.increment('starts.the.grace.period');
+      setImmediate(() => {
+        passGracePeriod();
+        for (let i = 0; i < 10; i++) {
+          client.increment('refused.metric');
+        }
+        setTimeout(() => {
+          skippedMs += constants.REFUSAL_LOG_INTERVAL_MS;
+          for (let i = 0; i < 5; i++) {
+            client.increment('refused.metric');
+          }
+          setTimeout(() => {
+            const duringStall = logged.filter(msg => msg.includes('more metrics'));
+            client.close(() => {
+              console.error = originalConsoleError;
+              const summaries = logged.filter(msg => msg.includes('more metrics'));
+              assert.strictEqual(duringStall.length, 1,
+                `one count should be logged during the stall, saw ${JSON.stringify(duringStall)}`);
+              // Nine held back after the first, and the one that found the interval over.
+              assert.ok(duringStall[0].includes('dropped 10 more'), duringStall[0]);
+              assert.strictEqual(summaries.length, 2, 'close should log the rest');
+              assert.ok(summaries[1].includes('dropped 4 more'), summaries[1]);
+              done();
+            });
+          }, 50);
+        }, 50);
+      });
     });
 
     it('logs the count of held-back refusals when the client closes during the run', done => {
