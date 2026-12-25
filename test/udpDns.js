@@ -642,8 +642,6 @@ describe('#udpDns', () => {
       });
     });
 
-    // The TTL here is below DNS_COOLDOWN_BASE_MS, so the ramp is capped at it and
-    // the cooldown is exactly one TTL. See the ramp tests below for the general rule.
     it('backs off after a failed refresh instead of retrying every send', done => {
       server = createServer(udpServerType, opts => {
         clock = sinon.useFakeTimers();
@@ -1001,7 +999,6 @@ describe('#udpDns', () => {
       });
     });
 
-    // TTL below DNS_COOLDOWN_BASE_MS again, so the capped cooldown is one TTL.
     it('backs off after a synchronous-throw refresh, on a warm cache', done => {
       server = createServer(udpServerType, opts => {
         clock = sinon.useFakeTimers();
@@ -1099,7 +1096,6 @@ describe('#udpDns', () => {
       });
     });
 
-    // TTL below DNS_COOLDOWN_BASE_MS again, so the capped cooldown is one TTL.
     it('backs off after a failed cold-start lookup, with no cache to fall back on', done => {
       server = createServer(udpServerType, opts => {
         clock = sinon.useFakeTimers();
@@ -1231,8 +1227,7 @@ describe('#udpDns', () => {
     it('ramps the cooldown from one second rather than blocking for a whole TTL', done => {
       server = createServer(udpServerType, opts => {
         clock = sinon.useFakeTimers();
-        // Far larger than DNS_COOLDOWN_BASE_MS, so the ramp is visible instead of
-        // being flattened by the cap the way a short test TTL would flatten it.
+        // Far larger than the cooldown, so a wait of one TTL would be noticed.
         const cacheDnsTtl = 60000;
         let lookupCount = 0;
         dns.lookup = (host, options, callback) => {

@@ -65,10 +65,8 @@ describe('#enqueueCallback', () => {
       // errorHandler branch and the per-metric callback fires synchronously with no args.
       const originalSocketSend = statsd.socket.send.bind(statsd.socket);
       let socketSendCalls = 0;
-      const sendLog = [];
       statsd.socket.send = function (buf, cb) {
         socketSendCalls++;
-        sendLog.push({ n: socketSendCalls, buf: String(buf), stack: new Error('send').stack });
         if (socketSendCalls === 1) {
           // First send is the overflow-triggered flush — fail it via the real callback path.
           process.nextTick(() => cb(new Error('synthetic socket failure')));
@@ -89,8 +87,7 @@ describe('#enqueueCallback', () => {
       // with the async send error.
       setImmediate(() => {
         try {
-          assert.strictEqual(socketSendCalls, 1,
-            `overflow flush should have called socket.send once; sends=${JSON.stringify(sendLog, null, 2)}`);
+          assert.strictEqual(socketSendCalls, 1, 'overflow flush should have called socket.send once');
           assert.strictEqual(received.length, 1, 'errorHandler should receive the formatted send error');
           assert.ok(received[0].message.includes('synthetic socket failure'),
             `errorHandler message should include socket failure, got: ${received[0].message}`);

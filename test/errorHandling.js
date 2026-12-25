@@ -3223,34 +3223,52 @@ describe('#errorHandling', () => {
 
             it('should not retry when udsRetries is 0', (done) => {
               const socketPath = path.join(__dirname, 'test-no-retry.sock');
+              const udsServer = createUdsTestServer(socketPath);
+              if (!udsServer) {
+                return done();
+              }
 
-              // Don't create a server to simulate connection failure
-              let errorCount = 0;
-              const client = statsd = createHotShotsClient({
+              const unixDgramModule = require('unix-dgram'); // eslint-disable-line global-require
+              const realCreateSocket = unixDgramModule.createSocket;
+              let sendAttempts = 0;
+              unixDgramModule.createSocket = function(type) {
+                const realSocket = realCreateSocket(type);
+                realSocket.send = function(buffer, callback) {
+                  sendAttempts++;
+                  process.nextTick(() => callback(internalError('CONGESTION', 'congestion')));
+                };
+                return realSocket;
+              };
+
+              const client = createHotShotsClient({
                 protocol: 'uds',
                 path: socketPath,
                 udsRetryOptions: {
-                  retries: 0
+                  retries: 0,
+                  retryDelayMs: 5
                 },
-                maxBufferSize: 1,
-                // Bounded rather than exact. With retries off the send fails once,
-                // and close()'s final flush fails the same way (both are ENOENT
-                // against a socket with no server), so two is expected. Anything
-                // beyond that would mean a retry happened, which is what this test
-                // exists to catch.
-                errorHandler: (err) => {
-                  assert.ok(err);
-                  errorCount++;
-                  assert.ok(errorCount <= 2,
-                    `retries are off, so expected at most the send plus the close flush, saw ${errorCount}`);
-                  if (errorCount > 1) {
-                    return;
-                  }
-                  done();
-                }
+                maxBufferSize: 0
               }, 'client');
+              unixDgramModule.createSocket = realCreateSocket;
 
-              client.timing('test.timer', 100);
+              let sendError = null;
+              client.timing('test.timer', 100, err => {
+                sendError = err;
+              });
+              // Long enough for several retries at this delay.
+              setTimeout(() => {
+                client.close(() => {
+                  // A uds close calls back inside socket.close(), where a failed
+                  // assertion would be taken for a close error.
+                  setImmediate(() => {
+                    udsServer.cleanup();
+                    assert.ok(sendError && sendError.message.includes('congestion'),
+                      `the send should fail with the congestion error, saw ${sendError}`);
+                    assert.strictEqual(sendAttempts, 1, 'the send should be tried once');
+                    done();
+                  });
+                });
+              }, 60);
             });
 
             it('should handle slow server that causes buffer overflow', function(done) {

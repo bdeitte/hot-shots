@@ -8,9 +8,43 @@ const { PassThrough, Writable } = require('stream');
 
 const createHotShotsClient = helpers.createHotShotsClient;
 
-// TEST-NET-1 (RFC 5737). Routable nowhere, so connect() stays pending and every
-// write piles up inside the socket - the condition MAX_PENDING_WRITE_BYTES bounds.
-const UNROUTABLE_HOST = '192.0.2.1';
+/**
+ * Creates a tcp client whose connect never completes, so every write piles up
+ * inside the socket. Uses no network, since a machine with no route would fail
+ * a real connect at once.
+ * @param {Object} opts - client options besides the protocol, host and port
+ * @returns {Object} the client and its net.Socket
+ */
+const createConnectingClient = opts => {
+  const socket = new net.Socket();
+  // What net.connect sets, and what makes the socket hold its writes.
+  socket.connecting = true;
+  const connect = sinon.stub(net, 'connect').returns(socket);
+  try {
+    const client = createHotShotsClient(Object.assign({ protocol: 'tcp', host: '127.0.0.1', port: 8125 }, opts), 'client');
+    return { client, socket };
+  } finally {
+    connect.restore();
+  }
+};
+
+/**
+ * Calls back once a condition holds, or once the time allowed is up, so the
+ * test's own assertions report what is missing.
+ * @param {Function} condition - checked every 20 ms
+ * @param {number} timeoutMs - the longest to wait
+ * @param {Function} callback - called with no arguments
+ * @returns {void}
+ */
+const waitFor = (condition, timeoutMs, callback) => {
+  const deadline = Date.now() + timeoutMs;
+  const timer = setInterval(() => {
+    if (condition() || Date.now() >= deadline) {
+      clearInterval(timer);
+      callback();
+    }
+  }, 20);
+};
 
 describe('#transportBackpressure', () => {
   let statsd;
@@ -100,35 +134,26 @@ describe('#transportBackpressure', () => {
     });
 
     it('stops buffering past MAX_PENDING_WRITE_BYTES when a tcp connect never completes', done => {
-      const realConnect = net.connect;
-      let socket = null;
-      net.connect = (...args) => {
-        socket = realConnect(...args);
-        return socket;
-      };
-
       const state = { dropped: 0 };
-      statsd = createHotShotsClient({
-        protocol: 'tcp',
-        host: UNROUTABLE_HOST,
-        port: 8125,
+      const { client, socket } = createConnectingClient({
         tcpGracefulErrorHandling: false,
         errorHandler: err => {
           if (err.code === constants.WRITE_QUEUE_FULL_CODE) {
             state.dropped++;
           }
         }
-      }, 'client');
-      net.connect = realConnect;
+      });
+      statsd = client;
 
       /**
        * Sends far more than the cap in one tick, so nothing can drain between
        * the writes.
        * @returns {void}
        */
+      const padding = 'x'.repeat(1000);
       const burst = () => {
-        for (let i = 0; i < 40000; i++) {
-          statsd.increment(`metric.with.a.reasonably.long.name.${i}`);
+        for (let i = 0; i < 2000; i++) {
+          statsd.increment(`${padding}.${i}`);
         }
       };
 
@@ -189,7 +214,7 @@ describe('#transportBackpressure', () => {
           for (let i = 0; i < count; i++) {
             client.increment('sync.burst.metric.name');
           }
-          setTimeout(() => {
+          waitFor(() => received >= count, 6000, () => {
             statsd = null;
             client.close(() => peer.close(() => {
               assert.deepStrictEqual(refused, [],
@@ -199,7 +224,7 @@ describe('#transportBackpressure', () => {
                 `the peer should receive every metric, saw ${received}`);
               done();
             }));
-          }, 6000);
+          });
         }, 800);
       });
     }).timeout(25000);
@@ -238,7 +263,7 @@ describe('#transportBackpressure', () => {
           for (let i = 0; i < 500; i++) {
             client.increment(`under.cap.${padding}`);
           }
-          setTimeout(() => {
+          waitFor(() => received >= 500, 5500, () => {
             statsd = null;
             client.close(() => peer.close(() => {
               assert.deepStrictEqual(refused, [],
@@ -247,7 +272,7 @@ describe('#transportBackpressure', () => {
                 `the slow peer should still receive every metric, saw ${received}`);
               done();
             }));
-          }, 5500);
+          });
         }, 300);
       });
     }).timeout(20000);
@@ -302,15 +327,18 @@ describe('#transportBackpressure', () => {
     });
 
     [
-      { name: 'tcp', opts: () => ({ protocol: 'tcp', host: UNROUTABLE_HOST, port: 8125 }) },
-      { name: 'stream', opts: () => ({ protocol: 'stream', stream: new PassThrough() }) }
-    ].forEach(({ name, opts }) => {
+      { name: 'tcp', create: opts => createConnectingClient(opts).client },
+      {
+        name: 'stream',
+        create: opts => createHotShotsClient(Object.assign({ protocol: 'stream', stream: new PassThrough() }, opts), 'client')
+      }
+    ].forEach(({ name, create }) => {
       it(`does not copy the payload of a refused ${name} send to add its newline`, done => {
-        statsd = createHotShotsClient(Object.assign({
+        statsd = create({
           maxPendingWriteBytes: 64 * 1024,
           closingFlushInterval: 5,
           errorHandler: () => { /* the burst's writes fail when the client closes */ }
-        }, opts()), 'client');
+        });
         const big = 'x'.repeat(64 * 1024);
         for (let i = 0; i < 5; i++) {
           statsd.increment(`${big}.${i}`);
@@ -610,6 +638,9 @@ describe('#transportBackpressure', () => {
             console.error = originalConsoleError;
             assert.strictEqual(refusals.length, 1,
               `the handler's refused sends should be logged once, saw ${refusals.length}`);
+            // Two metrics from each of the handler's 20 calls, less the one logged.
+            assert.ok(logged.some(msg => msg.includes('dropped 39 more')),
+              `every refused metric should be counted, saw ${JSON.stringify(logged)}`);
             done();
           });
         }, 50);
@@ -784,26 +815,21 @@ describe('#transportBackpressure', () => {
       this.timeout(constants.FLUSH_TIMEOUT + 5000);
 
       const reported = [];
-      statsd = createHotShotsClient({
-        protocol: 'tcp',
-        host: UNROUTABLE_HOST,
-        port: 8125,
+      const { client } = createConnectingClient({
         maxBufferSize: 1024,
         bufferFlushInterval: 100000,
         tcpGracefulErrorHandling: false,
         errorHandler: err => {
           reported.push(err);
         }
-      }, 'client');
+      });
 
       // Buffered, so it is only handed to the never-connecting socket by
       // close()'s final flushQueue - whose write callback never fires.
-      statsd.increment('buffered.metric');
-      assert.ok(statsd.bufferHolder.length > 0, 'metric should be sitting in the buffer');
+      client.increment('buffered.metric');
+      assert.ok(client.bufferHolder.length > 0, 'metric should be sitting in the buffer');
 
       const startedAt = Date.now();
-      const client = statsd;
-      statsd = null;
       client.close(closeError => {
         const elapsed = Date.now() - startedAt;
         assert.ok(!closeError, `close should not fail, got ${closeError && closeError.message}`);
