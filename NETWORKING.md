@@ -85,7 +85,7 @@ These hold for every transport and explain most of the non-obvious code.
 | A send failure never calls back on the send's own stack frame (failLater) | A callback that sends a metric when a send fails would otherwise recurse until RangeError against an always-failing path. dgram and net errors already arrive on a later tick. Transport refusals, unix-dgram's synchronous callback, and sends Client refuses before reaching a transport (failUnsent) all go through failLater |
 | Every queued send is called back exactly once | close() waits for messagesInFlight to reach 0, and a lost callback hangs it |
 | A user callback that throws never escapes a fan-out (invokeCallback) | It would abandon the rest of the batch, or the close itself |
-| Every transport caps its in-memory queue | A gone peer would otherwise grow it without bound. See the Queue cap row in [Transport comparison](#transport-comparison) |
+| Every queue hot-shots keeps is capped | A gone peer would otherwise grow it without bound. See the Queue cap row in [Transport comparison](#transport-comparison). The exception is udp with a hostname and no cacheDns, where Node holds each send until its own lookup finishes, so a stalled resolver has no cap |
 | Every socket-backed transport attaches a default 'error' listener | An 'error' emit with no listener crashes the process |
 | Telemetry splits drops by cause | REFUSED_CODES, where the client gave up on the send itself, count as bytes_dropped_queue / packets_dropped_queue. Every other failure counts as the _writer pair |
 
@@ -273,7 +273,8 @@ the process open.
 
 Stream is a caller-supplied writable. It is newline-terminated and has the same destroyed
 check and write cap as TCP, but no socket replacement. A stream with no writableLength
-counts as empty, so the cap never refuses it. Because the application owns the stream:
+counts as empty, so the cap never refuses it. In object mode writableLength counts writes,
+not bytes, so the cap does too. Because the application owns the stream:
 
 - close() removes the default 'error' listener, and re-attaches it if destroy() throws.
   After that, the transport's emit drops an 'error' that no listener would receive, so a
@@ -294,7 +295,7 @@ and close() behave as they do on a real transport.
 | Newline-terminated | no | yes | no | yes | n/a |
 | Default maxBufferSize | 0 | 0 | 8192 (also the max) | 0 | 0 |
 | DNS | per packet, or cached with cacheDns | at each connect, none for an IP literal or no host | n/a | n/a | n/a |
-| Queue cap | cacheDns lookup queue, 1000 | maxPendingWriteBytes, after 1 s over it | waiting retries, 1000 | maxPendingWriteBytes, after 1 s over it | none |
+| Queue cap | cacheDns lookup queue, 1000. None for a hostname without cacheDns | maxPendingWriteBytes, after 1 s over it | waiting retries, 1000 | maxPendingWriteBytes, after 1 s over it | none |
 | Retries | none | none | congestion / EAGAIN, per udsRetryOptions | none | none |
 | Socket replaced on error | no | yes | Linux and macOS only | no | no |
 | Socket recreated if missing | no | yes | yes | no | no |
