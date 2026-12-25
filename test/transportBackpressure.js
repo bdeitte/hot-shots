@@ -647,6 +647,32 @@ describe('#transportBackpressure', () => {
       });
     });
 
+    it('logs a refusal that follows another failure in an array errorHandler sends', done => {
+      const logged = [];
+      const client = createHotShotsClient({
+        protocol: 'stream',
+        stream: new PassThrough(),
+        errorHandler: () => client.increment(['write.fails', 'refused'])
+      }, 'client');
+      client.socket.send = (buf, callback) => {
+        const error = String(buf).startsWith('refused') ?
+          Object.assign(new Error('queue full'), { hotShotsCode: constants.WRITE_QUEUE_FULL_CODE }) :
+          new Error('write failed');
+        setImmediate(() => callback(error));
+      };
+      const originalConsoleError = console.error;
+      console.error = msg => logged.push(String(msg));
+      client.increment('start');
+      setTimeout(() => {
+        client.close(() => {
+          console.error = originalConsoleError;
+          assert.strictEqual(logged.filter(msg => msg.includes('write failed')).length, 1, JSON.stringify(logged));
+          assert.strictEqual(logged.filter(msg => msg.includes('queue full')).length, 1, JSON.stringify(logged));
+          done();
+        });
+      }, 50);
+    });
+
     it('logs a count every REFUSAL_LOG_INTERVAL_MS while a peer stays stalled', done => {
       const stream = new PassThrough();
       const logged = [];

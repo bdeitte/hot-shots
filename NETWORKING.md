@@ -72,7 +72,8 @@ only the first, and emits only the first as 'error' on the socket, since a liste
 log it too. The rest are counted. The count is logged by the first refusal at least
 REFUSAL_LOG_INTERVAL_MS (60 s) after the last line, when a send succeeds after
 REFUSAL_RUN_QUIET_MS (5 s) without a refusal, and when the client closes. No timer is used,
-so an application that stops sending sees the count at its next send or close. To see every refusal, use errorHandler or a send callback. A stalled peer
+so if an application stops sending, the count waits for the next refusal or success that
+meets those limits, or for close. To see every refusal, use errorHandler or a send callback. A stalled peer
 therefore does not log a line per metric, and neither does one that drains slowly enough to
 complete older sends while newer ones are refused. A parent and its children share one run
 (_refusalRun), as they share the socket, so closing the parent reports a child's run.
