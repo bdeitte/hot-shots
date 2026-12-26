@@ -67,13 +67,14 @@ handlers on the stack when the send reaches sendMessage:
 - A metric sent after an await, from a timer, or from a flush() or close() callback that
   runs later reaches errorHandler again.
 
-When a failure goes to the console, queue-full refusals (QUEUE_FULL_CODES) are logged, and
-emitted as 'error' on the socket, at most once per REFUSAL_LOG_INTERVAL_MS (60 s), so a
-stalled peer does not log a line per metric. The rest are counted, and the count is logged
-with the next refusal logged or when the client closes. No timer is used, so after a stall
-ends the count waits for one of those. It counts sends, and a buffered send can hold many
-metrics. To see every refusal, use errorHandler or a send callback. A parent and its children share the count (_refusalLog), as
-they share the socket.
+When a failure goes to the console, queue-full refusals (QUEUE_FULL_CODES) are logged at most
+once per REFUSAL_LOG_INTERVAL_MS (60 s), so a stalled peer does not log a line per metric.
+They are not emitted as 'error': the socket still works, and it can be the application's own
+stream. The rest are counted, and the count is logged with the next refusal logged or when the
+client closes. No timer is used, so after a stall ends the count waits for one of those. It
+counts sends, and a buffered send can hold many metrics. To see every refusal, use errorHandler
+or a send callback. A parent and its children share the count (_refusalLog), as they share the
+socket.
 
 ## Invariants
 

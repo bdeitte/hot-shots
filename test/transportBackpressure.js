@@ -635,8 +635,8 @@ describe('#transportBackpressure', () => {
           assert.strictEqual(logged.length, 1,
             `the first refusal should be logged and the rest held back, saw ${logged.length}: ` +
             `${JSON.stringify(logged.slice(0, 3))}`);
-          assert.strictEqual(emitted.count, 1,
-            `only the first refusal should be emitted on the socket, saw ${emitted.count}`);
+          assert.strictEqual(emitted.count, 0,
+            `a refusal must not be emitted on the caller's working stream, saw ${emitted.count}`);
           done();
         }, 50);
       });
