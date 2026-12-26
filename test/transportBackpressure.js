@@ -573,26 +573,13 @@ describe('#transportBackpressure', () => {
           statsd.increment('refused.metric');
         }
         setTimeout(() => {
-          const duringStall = logged.length;
-          const emittedDuringStall = emitted.count;
-          // Reading lets the accepted writes complete, which ends a run that
-          // has been quiet long enough.
-          skippedMs += constants.REFUSAL_RUN_QUIET_MS;
-          stream.resume();
-          setTimeout(() => {
-            console.error = originalConsoleError;
-            assert.strictEqual(duringStall, 1,
-              `the first refusal should be logged and the rest held back, saw ${duringStall}: ` +
-              `${JSON.stringify(logged.slice(0, 3))}`);
-            assert.strictEqual(emittedDuringStall, 1,
-              `only the first refusal should be emitted on the socket, saw ${emittedDuringStall}`);
-            const summary = logged.slice(1);
-            assert.strictEqual(summary.length, 1,
-              `recovery should log one summary of the held-back refusals, saw ${JSON.stringify(summary)}`);
-            assert.ok(summary[0].includes('999'),
-              `the summary should count the held-back refusals, saw ${summary[0]}`);
-            done();
-          }, 100);
+          console.error = originalConsoleError;
+          assert.strictEqual(logged.length, 1,
+            `the first refusal should be logged and the rest held back, saw ${logged.length}: ` +
+            `${JSON.stringify(logged.slice(0, 3))}`);
+          assert.strictEqual(emitted.count, 1,
+            `only the first refusal should be emitted on the socket, saw ${emitted.count}`);
+          done();
         }, 50);
       });
     });
@@ -669,42 +656,16 @@ describe('#transportBackpressure', () => {
             console.error = originalConsoleError;
             assert.strictEqual(refusals.length, 1,
               `the handler's refused sends should be logged once, saw ${refusals.length}`);
-            // Two metrics from each of the handler's 20 calls, less the one logged.
-            assert.ok(logged.some(msg => msg.includes('dropped 39 more')),
-              `every refused metric should be counted, saw ${JSON.stringify(logged)}`);
+            // One report for each of the handler's 20 array sends, less the one logged.
+            assert.ok(logged.some(msg => msg.includes('dropped 19 more')),
+              `every refused array send should be counted, saw ${JSON.stringify(logged)}`);
             done();
           });
         }, 50);
       });
     });
 
-    it('logs a refusal that follows another failure in an array errorHandler sends', done => {
-      const logged = [];
-      const client = createHotShotsClient({
-        protocol: 'stream',
-        stream: new PassThrough(),
-        errorHandler: () => client.increment(['write.fails', 'refused'])
-      }, 'client');
-      client.socket.send = (buf, callback) => {
-        const error = String(buf).startsWith('refused') ?
-          Object.assign(new Error('queue full'), { hotShotsCode: constants.WRITE_QUEUE_FULL_CODE }) :
-          new Error('write failed');
-        setImmediate(() => callback(error));
-      };
-      const originalConsoleError = console.error;
-      console.error = msg => logged.push(String(msg));
-      client.increment('start');
-      setTimeout(() => {
-        client.close(() => {
-          console.error = originalConsoleError;
-          assert.strictEqual(logged.filter(msg => msg.includes('write failed')).length, 1, JSON.stringify(logged));
-          assert.strictEqual(logged.filter(msg => msg.includes('queue full')).length, 1, JSON.stringify(logged));
-          done();
-        });
-      }, 50);
-    });
-
-    it('logs a count every REFUSAL_LOG_INTERVAL_MS while a peer stays stalled', done => {
+    it('logs a refusal and a count every REFUSAL_LOG_INTERVAL_MS while a peer stays stalled', done => {
       const stream = new PassThrough();
       const logged = [];
       const client = createHotShotsClient({
@@ -734,8 +695,9 @@ describe('#transportBackpressure', () => {
               const summaries = logged.filter(msg => msg.includes('more metrics'));
               assert.strictEqual(duringStall.length, 1,
                 `one count should be logged during the stall, saw ${JSON.stringify(duringStall)}`);
-              // Nine held back after the first, and the one that found the interval over.
-              assert.ok(duringStall[0].includes('dropped 10 more'), duringStall[0]);
+              assert.ok(duringStall[0].includes('dropped 9 more'), duringStall[0]);
+              assert.strictEqual(logged.filter(msg => msg.includes('waiting to flush')).length, 2,
+                'the first refusal of each interval should be logged');
               assert.strictEqual(summaries.length, 2, 'close should log the rest');
               assert.ok(summaries[1].includes('dropped 4 more'), summaries[1]);
               done();

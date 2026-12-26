@@ -67,16 +67,13 @@ handlers on the stack when the send reaches sendMessage:
 - A metric sent after an await, from a timer, or from a flush() or close() callback that
   runs later reaches errorHandler again.
 
-When a failure goes to the console, a run of queue-full refusals (QUEUE_FULL_CODES) logs
-only the first, and emits only the first as 'error' on the socket, since a listener there may
-log it too. The rest are counted. The count is logged by the first refusal at least
-REFUSAL_LOG_INTERVAL_MS (60 s) after the last line, when a send succeeds after
-REFUSAL_RUN_QUIET_MS (5 s) without a refusal, and when the client closes. No timer is used,
-so if an application stops sending, the count waits for the next refusal or success that
-meets those limits, or for close. To see every refusal, use errorHandler or a send callback. A stalled peer
-therefore does not log a line per metric, and neither does one that drains slowly enough to
-complete older sends while newer ones are refused. A parent and its children share one run
-(_refusalRun), as they share the socket, so closing the parent reports a child's run.
+When a failure goes to the console, queue-full refusals (QUEUE_FULL_CODES) are logged, and
+emitted as 'error' on the socket, at most once per REFUSAL_LOG_INTERVAL_MS (60 s), so a
+stalled peer does not log a line per metric. The rest are counted, and the count is logged
+with the next refusal logged or when the client closes. No timer is used, so after a stall
+ends the count waits for one of those. An array send counts once. To see every refusal, use
+errorHandler or a send callback. A parent and its children share the count (_refusalLog), as
+they share the socket.
 
 ## Invariants
 
@@ -328,7 +325,7 @@ sequenceDiagram
         Transport-->>Client: callback
     else flush stuck for FLUSH_TIMEOUT (5s)
         Client->>Transport: cancelPendingSends (udp/cacheDns)
-        Client->>Client: onFlushSettled(HOTSHOTS_FLUSH_TIMEOUT)
+        Client->>Client: onFlushSettled(HOTSHOTS_DNS_CANCELLED if that<br/>settled the flush, else HOTSHOTS_FLUSH_TIMEOUT)
     end
 
     Note over Client: CLOSE_CONTINUE_CODES are reported but do not abort<br/>the close. Any other flush error aborts it
