@@ -34,7 +34,7 @@ flowchart TD
     Q -->|"buffer full"| FQ["flushQueue"]
     Q -.->|"bufferFlushInterval timer"| FQ
     FQ --> SM
-    SM --> T["socket.send(buf, handleCallback, replaceSocketNow)"]
+    SM --> T["socket.send(buf, handleCallback)"]
     T --> UDP["udp"]
     T --> TCP["tcp"]
     T --> UDS["uds"]
@@ -162,8 +162,8 @@ turns that off, such as with --no-network-family-autoselection.
 
 ```mermaid
 flowchart TD
-    S["send(buf, cb, onFailNow)"] --> D{"socket.destroyed?"}
-    D -->|yes| E1["onFailNow(err), then<br/>failLater: ERR_SOCKET_DESTROYED"]
+    S["send(buf, cb)"] --> D{"socket.destroyed?"}
+    D -->|yes| E1["failLater: ERR_SOCKET_DESTROYED,<br/>also returned from send()"]
     D -->|no| W{"over maxPendingWriteBytes<br/>for 1 s or more?"}
     W -->|yes| E2["failLater: HOTSHOTS_WRITE_QUEUE_FULL"]
     W -->|no| WR["socket.write(addEol(buf), cb)"]
@@ -212,10 +212,10 @@ socket stays, and errorHandler (or the console) gets two reports: the creation e
 the failed replacement. Three paths call it:
 
 - The socket's 'error' listener, added by maybeAddProtocolErrorHandler.
-- replaceSocketNow, the third argument to send(). The tcp transport calls it when it finds
-  its socket destroyed, and the uds transport when a first attempt fails without a retry.
-  It runs for every client, with or without an errorHandler, and replaces the socket before
-  the rest of a synchronous burst is sent. The failed send itself still fails.
+- sendMessage, when send() returns an Error. The tcp transport does so when it finds its
+  socket destroyed, and the uds transport when a first attempt fails without a retry. It
+  runs for every client, with or without an errorHandler, and replaces the socket before the
+  rest of a synchronous burst is sent. The failed send itself still fails.
 - handleCallback, for a failed send with a callback or errorHandler.
 
 The rules:
@@ -272,8 +272,8 @@ or a replacement, abandons the waiting retries with HOTSHOTS_UDS_RETRY_CANCELLED
 Retry and replacement are separate. Retry fires on congestion or an EAGAIN code.
 Replacement fires on constants.udsErrors(), which lists negative numeric errnos, since
 unix-dgram puts the raw errno on err.code. The list is empty outside Linux and macOS, so
-there is no replacement on other platforms. replaceSocketNow runs only after socket.send() returns, because
-unix-dgram must not be closed inside its own send callback.
+there is no replacement on other platforms. The replacement runs only after socket.send()
+returns, because unix-dgram must not be closed inside its own send callback.
 
 close() emits the 'close' event unix-dgram never does. unref() throws, and the socket holds
 the process open.

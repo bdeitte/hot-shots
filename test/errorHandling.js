@@ -1814,6 +1814,54 @@ describe('#errorHandling', () => {
             });
           });
 
+          it('should not throw out of a send when closing the destroyed socket throws', (done) => {
+            const reported = [];
+            withDestroyedSocket({
+              errorHandler: err => reported.push(err.message)
+            }, () => {
+              reported.length = 0;
+              const originalConnect = net.connect;
+              const opened = [];
+              net.connect = (...args) => {
+                const socket = originalConnect(...args);
+                opened.push(socket);
+                return socket;
+              };
+              const destroyedSocket = statsd.socket;
+              const originalClose = destroyedSocket.close;
+              destroyedSocket.close = () => {
+                destroyedSocket.close = originalClose;
+                throw new Error('close blew up');
+              };
+              let thrown = null;
+              let sendError = null;
+              try {
+                statsd.increment('finds.destroyed', err => {
+                  sendError = err;
+                });
+              } catch (err) {
+                thrown = err;
+              }
+              setTimeout(() => {
+                net.connect = originalConnect;
+                // The first replacement was never used, so nothing else closes it.
+                opened[0].destroy();
+                ignoreErrors = true;
+                statsd.close(() => {
+                  statsd = null;
+                  try {
+                    assert.strictEqual(thrown, null, 'the send should not throw');
+                    assert.deepStrictEqual(reported, ['close blew up']);
+                    assert.strictEqual(sendError && sendError.code, 'ERR_SOCKET_DESTROYED');
+                    done();
+                  } catch (assertErr) {
+                    done(assertErr);
+                  }
+                });
+              }, 50);
+            });
+          });
+
           it('should keep the replacement when the failure that led to it is reported past the rate limit', (done) => {
             withDestroyedSocket({
               // eslint-disable-next-line no-empty-function
