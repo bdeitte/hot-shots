@@ -114,14 +114,16 @@ flowchart TD
     IP -->|no| CANC{"cancelled latch set?"}
     CANC -->|yes| C1["failLater: HOTSHOTS_DNS_CLOSED"]
     CANC -->|no| WARM{"address cached?"}
-    WARM -->|yes| W1["sendToSocket(cached address)"]
+    WARM -->|yes| OLD{"sends already waiting, or no lookup<br/>for 2 TTLs and not cooling down?"}
+    OLD -->|yes| PUSH
+    OLD -->|no| W1["sendToSocket(cached address)"]
     W1 --> STALE{"past cacheDnsTtl, no lookup<br/>in flight, not cooling down?"}
     STALE -->|yes| RL["start a lookup (background refresh)"]
     WARM -->|no| COOL{"no lookup in flight<br/>and cooling down?"}
     COOL -->|yes| C2["failLater: HOTSHOTS_DNS_COOLDOWN"]
-    COOL -->|no| PUSH["queue the send; past 1000,<br/>drop the oldest: HOTSHOTS_DNS_QUEUE_FULL"]
+    COOL -->|no| PUSH["queue the send; past 1000, the oldest<br/>goes to the cached address, or with none<br/>fails: HOTSHOTS_DNS_QUEUE_FULL"]
     PUSH --> LK{"lookup in flight?"}
-    LK -->|no| CL["start a lookup (cold start)"]
+    LK -->|no| CL["start a lookup"]
 ```
 
 - Cold: sends queue behind one shared lookup. A failed lookup fails the whole queue with the
@@ -132,6 +134,10 @@ flowchart TD
   it is emitted as 'error' on the socket once per failure streak, carrying
   HOTSHOTS_DNS_LOOKUP_FAILED on hotShotsCode, and also logged when no user 'error' listener
   is attached.
+- Idle: a client that sends less often than the TTL would otherwise always use the address
+  from its previous send, however old. So once two TTLs pass with no lookup finishing, sends
+  queue behind a new one, and go to the old address if it fails. Sends do not queue while a
+  background refresh is slow or during the cooldown.
 - Cooldown: after a failed lookup, the next one waits 1 s, doubling per consecutive failure
   up to 5 s (DNS_COOLDOWN_BASE_MS, DNS_COOLDOWN_MAX_MS). A success resets it. Without it, a
   fast-failing resolver means one lookup per send again. Only a send starts a lookup, so on
@@ -369,7 +375,7 @@ two marked below, where code keeps the resolver's own code, such as ENOTFOUND.
 
 | Code | Transport | Meaning | Telemetry bucket |
 |---|---|---|---|
-| HOTSHOTS_DNS_QUEUE_FULL | udp (cacheDns) | 1000 sends already queued behind a lookup; oldest dropped | queue |
+| HOTSHOTS_DNS_QUEUE_FULL | udp (cacheDns) | 1000 sends already queued behind a lookup, with no older address to use; oldest dropped | queue |
 | HOTSHOTS_DNS_COOLDOWN (code stays the resolver's) | udp (cacheDns) | a recent lookup failed and the next attempt is not due yet | queue |
 | HOTSHOTS_DNS_LOOKUP_FAILED (code stays the resolver's) | udp | the lookup failed: a cold or refreshing cacheDns lookup, or a per-packet one. Also set on a send refused because this.dnsError is set, which telemetry does not count | writer |
 | HOTSHOTS_DNS_CANCELLED | udp (cacheDns) | queued behind a lookup, cancelled by close() | queue |

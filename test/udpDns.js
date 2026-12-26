@@ -603,6 +603,87 @@ describe('#udpDns', () => {
       });
     });
 
+    describe('a send after two TTLs with no lookup', () => {
+      const cacheDnsTtl = 100;
+      let lookups;
+      let sentTo;
+
+      afterEach(() => dgram.Socket.prototype.send.restore());
+
+      /**
+       * Creates a client that sent to 1.1.1.1 and then went idle past two TTLs.
+       * Later lookups are left in lookups for the test to answer.
+       * @param {Function} onIdle - called once the client is idle
+       * @returns {void}
+       */
+      const createIdleClient = onIdle => {
+        server = createServer(udpServerType, opts => {
+          clock = sinon.useFakeTimers();
+          sentTo = [];
+          sinon.stub(dgram.Socket.prototype, 'send').callsFake((buf, offset, length, port, host, callback) => {
+            sentTo.push(`${buf} ${host}`);
+            callback(null);
+          });
+          dns.lookup = (host, options, callback) => callback(null, '1.1.1.1');
+          statsd = createHotShotsClient(Object.assign(opts, {
+            host: 'localhost',
+            cacheDns: true,
+            cacheDnsTtl: cacheDnsTtl
+          }), 'client');
+          statsd.send('warm');
+          clock.tick((2 * cacheDnsTtl) + 1);
+          sentTo = [];
+          lookups = [];
+          dns.lookup = (host, options, callback) => lookups.push(callback);
+          onIdle();
+        });
+      };
+
+      it('waits for the lookup and goes to the new address', done => {
+        createIdleClient(() => {
+          statsd.send('a');
+          statsd.send('b');
+          assert.deepStrictEqual(sentTo, [], 'an address this old should not be used before it is checked');
+          assert.strictEqual(lookups.length, 1, 'the waiting sends should share one lookup');
+          lookups[0](null, '2.2.2.2');
+          assert.deepStrictEqual(sentTo, ['a 2.2.2.2', 'b 2.2.2.2']);
+          done();
+        });
+      });
+
+      it('goes to the old address when the lookup fails', done => {
+        createIdleClient(() => {
+          const originalConsoleError = console.error;
+          const logged = [];
+          console.error = msg => logged.push(String(msg));
+          try {
+            statsd.send('a');
+            lookups[0](new Error('resolver down'));
+            statsd.send('b');
+          } finally {
+            console.error = originalConsoleError;
+          }
+          assert.deepStrictEqual(sentTo, ['a 1.1.1.1', 'b 1.1.1.1']);
+          assert.strictEqual(lookups.length, 1, 'the cooldown should still apply');
+          assert.strictEqual(logged.length, 1, `the failure should be reported once, saw ${JSON.stringify(logged)}`);
+          done();
+        });
+      });
+
+      it('sends the oldest to the old address, rather than dropping it, when the queue is full', done => {
+        createIdleClient(() => {
+          for (let i = 0; i <= constants.DNS_MAX_PENDING; i++) {
+            statsd.send(`m${i}`);
+          }
+          assert.deepStrictEqual(sentTo, ['m0 1.1.1.1']);
+          lookups[0](null, '2.2.2.2');
+          assert.strictEqual(sentTo.length, constants.DNS_MAX_PENDING + 1);
+          assert.strictEqual(sentTo[1], 'm1 2.2.2.2');
+          done();
+        });
+      });
+    });
+
     it('keeps serving the stale address when a refresh fails', done => {
       server = createServer(udpServerType, opts => {
         clock = sinon.useFakeTimers();
