@@ -90,7 +90,7 @@ Parameters (specified as one object passed into hot-shots):
 * `tagSeparator`: Separate tags with character `default: ','`. Note does not work with `telegraf` option.
 * `globalize`:   Expose this StatsD instance globally. `default: false`
 * `cacheDns`:    Caches dns lookups of `host` for `cacheDnsTtl`, only used when protocol is `udp`, `default: false`. Without it, a hostname `host` is looked up before every packet, and APM tools report each lookup as a span. An IP address or an unset `host` is never looked up either way.
-  * Past the TTL, a send still goes out at once on the old address while one refresh runs in the background. A failed refresh keeps the old address, and is reported to `errorHandler` or the console once per run of failures.
+  * Past the TTL, a send still goes out at once on the old address while one refresh runs in the background. After two TTLs with no lookup, which only happens to a client that sends rarely, sends wait for the lookup instead. A failed lookup keeps the old address, and is reported to `errorHandler` or the console once per run of failures.
   * With no address yet, a failed lookup fails the sends waiting on it, and further sends are refused for one to five seconds before another lookup is tried. These errors keep the resolver's own `code`, such as `ENOTFOUND`, with a `HOTSHOTS_*` code on `hotShotsCode`.
 
   See [NETWORKING.md](https://github.com/bdeitte/hot-shots/blob/main/NETWORKING.md#udp) for details.
@@ -525,13 +525,13 @@ The following metrics are sent every `telemetryFlushInterval` milliseconds (defa
 | `datadog.dogstatsd.client.bytes_sent` | Total bytes successfully sent |
 | `datadog.dogstatsd.client.bytes_dropped` | Total bytes dropped |
 | `datadog.dogstatsd.client.bytes_dropped_queue` | Bytes dropped because the client refused the send outright |
-| `datadog.dogstatsd.client.bytes_dropped_writer` | Bytes dropped because a send was attempted and failed |
+| `datadog.dogstatsd.client.bytes_dropped_writer` | Bytes dropped by any other failure |
 | `datadog.dogstatsd.client.packets_sent` | Total packets successfully sent |
 | `datadog.dogstatsd.client.packets_dropped` | Total packets dropped |
 | `datadog.dogstatsd.client.packets_dropped_queue` | Packets dropped because the client refused the send outright |
-| `datadog.dogstatsd.client.packets_dropped_writer` | Packets dropped because a send was attempted and failed |
+| `datadog.dogstatsd.client.packets_dropped_writer` | Packets dropped by any other failure |
 
-The `_queue` and `_writer` pairs split the drop totals by cause. A queue drop means hot-shots refused the send and nothing reached the socket. The causes are the `cacheDns` queue overflowing, a `cacheDns` send refused during a failed-lookup cooldown, a `cacheDns` send whose lookup `close()` cancelled or that arrived after `close()`, a `uds` retry abandoned by `close()` or evicted by the pending-retry cap, and a `tcp`/`stream` write refused for backpressure. A writer drop means a write was attempted and failed. A send issued after `close()` is therefore a queue drop only on a `cacheDns` client; on other transports the write reaches a destroyed socket and counts as a writer drop. [NETWORKING.md](https://github.com/bdeitte/hot-shots/blob/main/NETWORKING.md) lists which error code falls into which bucket.
+The `_queue` and `_writer` pairs split the drop totals by cause. A queue drop means hot-shots refused the send and nothing reached the socket. The causes are the `cacheDns` queue overflowing, a `cacheDns` send refused during a failed-lookup cooldown, a `cacheDns` send whose lookup `close()` cancelled or that arrived after `close()`, a `uds` retry abandoned by `close()` or evicted by the pending-retry cap, and a `tcp`/`stream` write refused for backpressure. A writer drop is any other failure: a write that failed, a DNS lookup that failed, or no socket to write to. A send issued after `close()` is therefore a queue drop only on a `cacheDns` client; on other transports the write reaches a destroyed socket and counts as a writer drop. [NETWORKING.md](https://github.com/bdeitte/hot-shots/blob/main/NETWORKING.md) lists which error code falls into which bucket.
 
 The `metric_dropped_on_receive` from the official Datadog clients is intentionally omitted. That metric tracks drops on an internal receive channel, which doesn't apply to hot-shots' architecture.
 
