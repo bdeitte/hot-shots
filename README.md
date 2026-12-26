@@ -16,6 +16,8 @@ includes many additional changes, including:
 
 You can read about all changes in [the changelog](CHANGES.md).
 
+For a deep dive into how each transport sends data and how failures are handled, see [NETWORKING.md](https://github.com/bdeitte/hot-shots/blob/main/NETWORKING.md).
+
 hot-shots supports Node 20.x and higher. When using types.d.ts, hot-shots require TypeScript 4.0 or higher.
 
 ![Build Status](https://github.com/bdeitte/hot-shots/actions/workflows/node-test.js.yml/badge.svg)
@@ -80,20 +82,18 @@ All initialization parameters are optional.
 Parameters (specified as one object passed into hot-shots):
 
 * `host`:        The host to send stats to, if not set, the constructor tries to
-  retrieve it from the `DD_AGENT_HOST` environment variable, `default: 'undefined'` which as per [UDP/datagram socket docs](https://nodejs.org/api/dgram.html#dgram_socket_send_msg_offset_length_port_address_callback) results in `127.0.0.1` or `::1` being used.
+  retrieve it from the `DD_AGENT_HOST` environment variable, `default: 'undefined'` which as per [UDP/datagram socket docs](https://nodejs.org/api/dgram.html#dgram_socket_send_msg_offset_length_port_address_callback) results in `127.0.0.1` or `::1` being used. With the `tcp` protocol an unset host means `127.0.0.1`; pass `host: '::1'` to reach an IPv6 agent.
 * `port`:        The port to send stats to, if not set, the constructor tries to retrieve it from the `DD_DOGSTATSD_PORT` environment variable, `default: 8125`
 * `prefix`:      What to prefix each stat name with `default: ''`. A period separator is automatically added if not present (e.g. `my_prefix` becomes `my_prefix.`).
 * `suffix`:      What to suffix each stat name with `default: ''`. A period separator is automatically added if not present (e.g. `my_suffix` becomes `.my_suffix`).
 * `tagPrefix`:   Prefix tag list with character `default: '#'`. Note does not work with `telegraf` option.
 * `tagSeparator`: Separate tags with character `default: ','`. Note does not work with `telegraf` option.
 * `globalize`:   Expose this StatsD instance globally. `default: false`
-* `cacheDns`:    Caches dns lookup to `host` for `cacheDnsTtl`, only used
-  when protocol is `udp`, `default: false`. hot-shots pins the lookup to the
-  socket's address family, so a `udp4` client never resolves a hostname to an
-  IPv6 address it cannot send to. Without `cacheDns`, a hostname `host` is looked
-  up before every packet, and each lookup registers as an async operation that
-  APM tools report as a span. When `host` is an IP address or is left unset,
-  hot-shots performs no DNS lookups either way.
+* `cacheDns`:    Caches dns lookups of `host` for `cacheDnsTtl`, only used when protocol is `udp`, `default: false`. Without it, a hostname `host` is looked up before every packet, and APM tools report each lookup as a span. An IP address or an unset `host` is never looked up either way.
+  * Past the TTL, a send still goes out at once on the old address while one refresh runs in the background. A failed refresh keeps the old address, and is reported to `errorHandler` or the console once per run of failures.
+  * With no address yet, a failed lookup fails the sends waiting on it, and further sends are refused for one to five seconds before another lookup is tried. These errors keep the resolver's own `code`, such as `ENOTFOUND`, with a `HOTSHOTS_*` code on `hotShotsCode`.
+
+  See [NETWORKING.md](https://github.com/bdeitte/hot-shots/blob/main/NETWORKING.md#udp) for details.
 * `cacheDnsTtl`: time-to-live of dns lookups in milliseconds, when `cacheDns` is enabled. `default: 60000`
 * `mock`:        Create a mock StatsD instance, using a mock transport that doesn't create real sockets.
   Stats are not sent to the server but can be read from mockBuffer for testing.  Note that
@@ -107,6 +107,7 @@ Parameters (specified as one object passed into hot-shots):
 
   In addition, tags from the `DD_TAGS` environment variable (or its legacy alias `DATADOG_TAGS`) are added to `globalTags`. For example `DD_TAGS=rack:1,team:core` adds `rack:1` and `team:core`. If the value contains no comma, whitespace is used as the separator instead, matching `dd-trace-js` and the Datadog Agent, so `DD_TAGS="env:staging service:my-service"` adds `env:staging` and `service:my-service`. These are applied before the `DD_ENV`/`DD_SERVICE`/`DD_VERSION` mapping above.
 * `maxBufferSize`: If larger than 0,  metrics will be buffered and only sent when the string length is greater than the size. `default: 0` for udp and tcp.  `default: 8192` for uds.
+* `maxPendingWriteBytes`: For `tcp` and `stream` clients, how many bytes may wait to flush in the socket. `default: 1048576` (1 MiB). A socket that stays over this for a second refuses further sends, with code `HOTSHOTS_WRITE_QUEUE_FULL`, until it is back under. This bounds memory when the receiver is unreachable or too slow. Raise it if you would rather buffer than drop, or set it to `Infinity` for no cap. An object-mode `stream` counts pending writes rather than bytes, and with buffering one write can hold many metrics, so set a much lower value for one. See [NETWORKING.md](https://github.com/bdeitte/hot-shots/blob/main/NETWORKING.md#tcp) for details.
 * `bufferFlushInterval`: If buffering is in use, this is the time in ms to always flush any buffered metrics. `default: 1000`
 * `telegraf`:    Use Telegraf's StatsD line protocol, which is slightly different than the rest `default: false`
 * `sampleRate`:    Sends only a sample of data to StatsD for all StatsD methods.  Can be overridden at the method level. `default: 1`
@@ -116,15 +117,17 @@ Parameters (specified as one object passed into hot-shots):
 * `path`: Used only when the protocol is `uds`. Defaults to `/var/run/datadog/dsd.socket`.
 * `stream`: Reference to a stream instance. Used only when the protocol is `stream`. Destroying the stream yourself before calling `close()` is supported.
 * `tcpGracefulErrorHandling`: Used only when the protocol is `tcp`. Boolean indicating whether to handle socket errors gracefully. Defaults to true.
-* `tcpGracefulRestartRateLimit`: Used only when the protocol is `tcp`. Time (ms) between re-creating the socket. Defaults to `1000`.
+* `tcpGracefulRestartRateLimit`: Used only when the protocol is `tcp`. Time (ms) between attempts to re-create the socket, counting an attempt that failed. Defaults to `1000`.
 * `udsGracefulErrorHandling`: Used only when the protocol is `uds`. Boolean indicating whether to handle socket errors gracefully. Defaults to true.
-* `udsGracefulRestartRateLimit`: Used only when the protocol is `uds`. Time (ms) between re-creating the socket. Defaults to `1000`.
-* `closingFlushInterval`: Before closing, StatsD will check for inflight messages. Time (ms) between each check. Defaults to `50`. Separately, `close()` waits up to 5 seconds for the final buffered flush, for example over a `tcp` connection that never completes. Past that the flush is dropped and reported via `errorHandler` or the console. `close()` then closes the socket and invokes its callback rather than hanging.
+* `udsGracefulRestartRateLimit`: Used only when the protocol is `uds`. Time (ms) between attempts to re-create the socket, counting an attempt that failed. Defaults to `1000`.
+* `closingFlushInterval`: Before closing, StatsD will check for inflight messages. Time (ms) between each check. Defaults to `50`. Separately, `close()` waits up to 5 seconds for the final buffered flush, whatever is stalling it. Two examples are an unresolved DNS lookup with `cacheDns`, and a `tcp`/`stream` connection that never completes. Past that the flush is dropped and reported via `errorHandler` or the console. `close()` then closes the socket and invokes its callback rather than hanging.
 * `udsRetryOptions`: Used only when the protocol is `uds`. Retry/backoff options for UDS sends:
   * `retries`: Number of retry attempts for failed packet sends. Defaults to `3`.
   * `retryDelayMs`: Initial delay in milliseconds before retrying a failed packet send. Defaults to `100`.
   * `maxRetryDelayMs`: Maximum delay in milliseconds between retry attempts (caps exponential backoff). Defaults to `1000`.
   * `backoffFactor`: Exponential backoff multiplier for retry delays. Defaults to `2`.
+
+  At most 1000 sends can wait to retry at once. Past that the oldest is dropped. `close()` abandons any still waiting. See [NETWORKING.md](https://github.com/bdeitte/hot-shots/blob/main/NETWORKING.md#uds) for details.
 * `udpSocketOptions`: Used only when the protocol is `udp`. Specify the options passed into dgram.createSocket(). The socket type (`udp4` or `udp6`) is auto-detected based on the host: IPv6 addresses (e.g., `::1`) use `udp6`, IPv4 addresses use `udp4`, and hostnames default to `udp4`. You can override auto-detection by explicitly setting `type` (e.g., `{ type: 'udp6' }`).
 * `includeDatadogTelemetry`: Enable client-side telemetry to track metrics about the client itself. This helps diagnose high-throughput metric delivery issues. Telemetry metrics are prefixed with `datadog.dogstatsd.client.` and are not billed as custom metrics. `default: false`, except it defaults to `true` whenever Datadog mode is active (an explicit `datadog: true` or one of the Datadog signal env vars listed under the `datadog` option). An explicit value always wins. See [Client-Side Telemetry](#client-side-telemetry) for details.
 * `telemetryFlushInterval`: When telemetry is enabled, how often (in ms) to send telemetry metrics. `default: 10000`
@@ -365,15 +368,21 @@ The check method has the following API:
 
 ## Errors
 
+[NETWORKING.md](https://github.com/bdeitte/hot-shots/blob/main/NETWORKING.md) traces the full send path for every transport, including which failures are possible where and what each error code means.
+
 You can have an error in both the message and close callbacks. See [Callback semantics](#callback-semantics) below for the exact contract per mode.
 
 If the optional callback is not given, an error is thrown in some cases and a console.error message is used in others. An error will only be explicitly thrown when there is a missing callback or if it is some potential configuration issue to be fixed.
 
 For broad error coverage, specify an `errorHandler` in your root client. It catches errors in socket setup, sending of messages, and closing of the socket.
 
+An `errorHandler` can safely send a metric synchronously. If that send fails, the failure is logged with `console.error` rather than passed back to the same `errorHandler`, so it cannot loop. A metric sent later, such as after an `await` or from a timer, is not recognized as coming from the handler, so give it its own callback or it can loop. With buffering (the default for `uds`) or `aggregation`, a metric the handler sends usually goes out in a later flush, so `errorHandler` can be called on every flush while the transport is failing. See [NETWORKING.md](https://github.com/bdeitte/hot-shots/blob/main/NETWORKING.md#the-shared-pipeline) for details.
+
+In TypeScript, the error given to an `errorHandler` or a send callback is typed as `SendError`, an `Error` carrying the optional `code` and `hotShotsCode` properties, so both can be read without a cast.
+
 In unbuffered mode (`maxBufferSize === 0`), if you specify both an `errorHandler` and a per-metric callback, the callback takes precedence. In buffered mode (`maxBufferSize > 0`), per-metric callbacks do not receive send errors from periodic or overflow-driven flushes — those errors go to `errorHandler` (or are logged). See [Callback semantics](#callback-semantics) for details.
 
-An `errorHandler` that throws is contained rather than propagated, on every path that reaches it, including the socket `error` event, the constructor, and `check()`/`event()` on an unsupported client. hot-shots reports the throw with `console.error` and continues, so one bad handler cannot surface at an unrelated call site or end the process from inside a transport callback.
+An `errorHandler` that throws is contained rather than propagated, on every path that reaches it, including the socket `error` event, the constructor, and `check()`/`event()` on an unsupported client. hot-shots reports the throw with `console.error` and continues, so one bad handler cannot surface at an unrelated call site or end the process from inside a transport callback. The remaining sends in a batch still get their callbacks, so it cannot abandon a `close()` or leave sends uncalled either.
 
 ### Callback semantics
 
@@ -381,7 +390,7 @@ The per-metric `callback` argument has different behavior depending on whether b
 
 Unbuffered mode (`maxBufferSize === 0`, the default for UDP/TCP):
 - On the successful send path the callback is invoked asynchronously after the underlying transport completes, with signature `(error, bytes)` — `error` is `null` and `bytes` is the number of bytes written.
-- On failure `error` is set. Some failure paths invoke the callback synchronously before any async send happens — for example, a cached DNS lookup error or a missing socket. Sampled-out metrics also invoke the callback synchronously, with no arguments.
+- On failure `error` is set, always on a later tick than the send itself. Its message starts with `Error sending hot-shots message:`. When hot-shots classified the failure itself, `hotShotsCode` holds its `HOTSHOTS_*` code; otherwise `code` holds the transport's code. Sampled-out metrics invoke the callback synchronously, with no arguments.
 - If you specify both `errorHandler` and `callback`, the callback takes precedence — the error is reported to the callback only.
 
 Buffered mode (`maxBufferSize > 0`, the default for UDS):
@@ -389,7 +398,9 @@ Buffered mode (`maxBufferSize > 0`, the default for UDS):
 - It is not a delivery signal — the actual UDP/TCP/UDS send happens later, when the buffer fills or the flush interval fires.
 - Send failures from the periodic flush interval and overflow-driven flush are routed to `errorHandler` (or logged), never to the per-metric callback.
 
-`close`'s callback receives an error as its first parameter on failure. On the success path it fires after the socket close completes. A final flush that `close()` stopped waiting on (code `HOTSHOTS_FLUSH_TIMEOUT`) goes to `errorHandler` or the console, the socket is still closed, and your callback fires with no error. If that flush fails later, before `close()` closes the socket, the failure is reported the same way. A failure that closing the socket causes is not reported again. On any other flush failure it fires early with the error and the socket close is skipped — your code should not assume the socket has been closed when the callback receives an error. On a `stream` built with `emitClose: false`, `close()` waits up to 5 seconds for a destroy that is still pending. Past that your callback receives an error, or `errorHandler` or the console gets it when there is no callback. A destroyed `stream` with no `closed` flag cannot tell whether its destroy has finished, so your callback fires without waiting, and an error from that destroy goes to `errorHandler` or the console.
+`close`'s callback receives an error as its first parameter on failure. On the success path it fires after the socket close completes.
+
+A failure of the final flush is handled one of two ways. The first covers a flush the client refused outright, a `udp` flush whose DNS lookup failed (with or without `cacheDns`), or one `close()` stopped waiting on (code `HOTSHOTS_FLUSH_TIMEOUT`). [NETWORKING.md](https://github.com/bdeitte/hot-shots/blob/main/NETWORKING.md) lists these `HOTSHOTS_*` codes. The error goes to `errorHandler` or to the console, the socket is still closed, and your callback fires with no error. If a flush that `close()` stopped waiting on fails later, before `close()` closes the socket, that failure is reported the same way. A failure that closing the socket causes is not reported again. For any other flush error the callback fires early with that error and the socket close is skipped. Your code must not assume the socket has been closed when the callback receives an error. On a `stream` built with `emitClose: false`, `close()` waits up to 5 seconds for a destroy that is still pending. Past that your callback receives an error, or `errorHandler` or the console gets it when there is no callback. A destroyed `stream` with no `closed` flag cannot tell whether its destroy has finished, so your callback fires without waiting, and an error from that destroy goes to `errorHandler` or the console.
 
 ```javascript
 // Using errorHandler
@@ -513,10 +524,16 @@ The following metrics are sent every `telemetryFlushInterval` milliseconds (defa
 | `datadog.dogstatsd.client.service_checks` | Total number of service checks sent |
 | `datadog.dogstatsd.client.bytes_sent` | Total bytes successfully sent |
 | `datadog.dogstatsd.client.bytes_dropped` | Total bytes dropped |
+| `datadog.dogstatsd.client.bytes_dropped_queue` | Bytes dropped because the client refused the send outright |
+| `datadog.dogstatsd.client.bytes_dropped_writer` | Bytes dropped because a send was attempted and failed |
 | `datadog.dogstatsd.client.packets_sent` | Total packets successfully sent |
 | `datadog.dogstatsd.client.packets_dropped` | Total packets dropped |
+| `datadog.dogstatsd.client.packets_dropped_queue` | Packets dropped because the client refused the send outright |
+| `datadog.dogstatsd.client.packets_dropped_writer` | Packets dropped because a send was attempted and failed |
 
-The `metric_dropped_on_receive` from the official Datadog clients is intentionally omitted. That metric tracks drops on an internal receive channel, which doesn't apply to hot-shots' architecture. Also `bytes_dropped_queue` is omitted as this also didn't fit into how hot-shots works.
+The `_queue` and `_writer` pairs split the drop totals by cause. A queue drop means hot-shots refused the send and nothing reached the socket. The causes are the `cacheDns` queue overflowing, a `cacheDns` send refused during a failed-lookup cooldown, a `cacheDns` send whose lookup `close()` cancelled or that arrived after `close()`, a `uds` retry abandoned by `close()` or evicted by the pending-retry cap, and a `tcp`/`stream` write refused for backpressure. A writer drop means a write was attempted and failed. A send issued after `close()` is therefore a queue drop only on a `cacheDns` client; on other transports the write reaches a destroyed socket and counts as a writer drop. [NETWORKING.md](https://github.com/bdeitte/hot-shots/blob/main/NETWORKING.md) lists which error code falls into which bucket.
+
+The `metric_dropped_on_receive` from the official Datadog clients is intentionally omitted. That metric tracks drops on an internal receive channel, which doesn't apply to hot-shots' architecture.
 
 All telemetry metrics include these tags:
 * `client:nodejs` - Identifies the hot-shots client

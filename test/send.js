@@ -25,7 +25,7 @@ describe('#send', () => {
           const err = new Error('Boom!');
           statsd = createHotShotsClient(Object.assign(opts, {
             errorHandler(e) {
-              assert.strictEqual(e, err);
+              assert.strictEqual(e.message, 'Error sending hot-shots message: Error: Boom!');
               done();
             }
           }), clientType);
@@ -64,7 +64,8 @@ describe('#send', () => {
           const err = new Error('DNS failed');
           statsd = createHotShotsClient(Object.assign(opts, {
             errorHandler(e) {
-              assert.strictEqual(e, err);
+              assert.strictEqual(e.message, 'Error sending hot-shots message: Error: DNS failed');
+              assert.strictEqual(e.hotShotsCode, 'HOTSHOTS_DNS_LOOKUP_FAILED');
               done();
             }
           }), clientType);
@@ -79,9 +80,26 @@ describe('#send', () => {
           statsd = createHotShotsClient(opts, clientType);
           statsd.dnsError = err;
           statsd._send('test message', (e) => {
-            assert.strictEqual(e, err);
+            assert.strictEqual(e.message, 'Error sending hot-shots message: Error: DNS failed');
+            assert.strictEqual(e.hotShotsCode, 'HOTSHOTS_DNS_LOOKUP_FAILED');
             done();
           });
+        });
+      });
+
+      it('should throw the wrapped dnsError when there is no callback or errorHandler', done => {
+        server = createServer(serverType, opts => {
+          const err = new Error('DNS failed');
+          err.code = 'EAI_AGAIN';
+          statsd = createHotShotsClient(opts, clientType);
+          statsd.dnsError = err;
+          assert.throws(() => statsd._send('test message'), {
+            message: 'Error sending hot-shots message: Error: DNS failed',
+            code: 'EAI_AGAIN',
+            hotShotsCode: 'HOTSHOTS_DNS_LOOKUP_FAILED'
+          });
+          statsd.dnsError = null;
+          done();
         });
       });
 
@@ -180,28 +198,32 @@ describe('#send', () => {
       });
     });
 
-    it('should call a send callback once when it throws on a send that fails synchronously', done => {
+    it('should call a send callback once when it throws on a failed send', done => {
       server = createServer('stream', opts => {
         const client = new StatsD(opts);
         client.close(() => {
-          // The stream is destroyed now, so the send fails before it returns.
+          // The stream is destroyed now, so the send fails.
           let calls = 0;
-          let thrown = null;
-          try {
-            client.increment('after.close', () => {
-              calls++;
-              throw new Error('callback threw');
-            });
-          } catch (err) {
-            thrown = err;
-          }
-          try {
-            assert.strictEqual(calls, 1, `the callback should run once, ran ${calls} times`);
-            assert.strictEqual(thrown && thrown.message, 'callback threw', 'the callback\'s own throw should reach the caller');
-            done();
-          } catch (assertErr) {
-            done(assertErr);
-          }
+          const logged = [];
+          const originalConsoleError = console.error;
+          console.error = msg => logged.push(String(msg));
+          client.increment('after.close', () => {
+            calls++;
+            throw new Error('callback threw');
+          });
+          // The failure is called back on a later tick, where a callback that
+          // throws is contained and logged.
+          setTimeout(() => {
+            console.error = originalConsoleError;
+            try {
+              assert.strictEqual(calls, 1, `the callback should run once, ran ${calls} times`);
+              assert.ok(logged.some(msg => msg.includes('callback threw')),
+                `the callback's throw should be logged, saw ${JSON.stringify(logged)}`);
+              done();
+            } catch (assertErr) {
+              done(assertErr);
+            }
+          }, 20);
         });
       });
     });

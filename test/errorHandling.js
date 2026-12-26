@@ -1,9 +1,13 @@
 const assert = require('assert');
+const constants = require('../lib/constants');
+const dns = require('dns');
 const process = require('process');
 const path = require('path');
 const helpers = require('./helpers/helpers.js');
 const { EventEmitter } = require('events');
 const net = require('net');
+const sinon = require('sinon');
+const { PassThrough } = require('stream');
 
 /**
  * Create an internal error with a code and message.
@@ -41,8 +45,13 @@ describe('#errorHandling', () => {
   let server;
   let statsd;
   let ignoreErrors;
+  let clock;
 
   afterEach(done => {
+    if (clock) {
+      clock.restore();
+      clock = null;
+    }
     closeAll(server, statsd, ignoreErrors, () => {
       ignoreErrors = false;
       server = null;
@@ -124,6 +133,7 @@ describe('#errorHandling', () => {
 
     const stream = new EventEmitter();
     stream.destroyed = false;
+    stream.writableLength = 0;
     stream.write = (chunk, writeCallback) => {
       setImmediate(() => writeCallback(new Error('write failed')));
       return true;
@@ -204,15 +214,21 @@ describe('#errorHandling', () => {
     console.error = msg => logged.push(String(msg));
     try {
       assert.doesNotThrow(() => statsd.increment('a'));
-    } finally {
+    } catch (err) {
       console.error = originalConsoleError;
+      throw err;
+    } finally {
       statsd.dnsError = undefined;
     }
 
-    const contained = logged.filter(msg => msg.includes('handler boom'));
-    assert.strictEqual(contained.length, 1,
-      `the throw should be reported once with console.error, saw ${JSON.stringify(logged)}`);
-    done();
+    // The cached DNS error reaches errorHandler on a later tick.
+    setImmediate(() => {
+      console.error = originalConsoleError;
+      const contained = logged.filter(msg => msg.includes('handler boom'));
+      assert.strictEqual(contained.length, 1,
+        `the throw should be reported once with console.error, saw ${JSON.stringify(logged)}`);
+      done();
+    });
   });
 
   it('should contain an errorHandler that throws on the socket error event', done => {
@@ -477,11 +493,13 @@ describe('#errorHandling', () => {
 
     /**
      * Sends on a tcp client that has lost its socket and cannot build another,
-     * and returns what console.error was given during that send.
+     * and passes on what console.error was given during that send and the
+     * deferred failure report after it.
      * @param {Object} opts - the client options
-     * @returns {Array} the logged messages
+     * @param {Function} callback - called with the logged messages
+     * @returns {void}
      */
-    const sendWithoutSocket = opts => {
+    const sendWithoutSocket = (opts, callback) => {
       statsd = createHotShotsClient(Object.assign(opts, { protocol: 'tcp' }), 'client');
       statsd.socket.close();
       statsd.socket = null;
@@ -492,32 +510,439 @@ describe('#errorHandling', () => {
       console.error = msg => logged.push(String(msg));
       try {
         assert.doesNotThrow(() => statsd.increment('no.socket'));
+      } catch (err) {
+        console.error = originalConsoleError;
+        throw err;
       } finally {
         net.connect = originalConnect;
-        console.error = originalConsoleError;
       }
-      return logged;
+      // The failure reaches errorHandler on a later tick.
+      setImmediate(() => {
+        console.error = originalConsoleError;
+        callback(logged);
+      });
     };
 
     it('should log the failure when there is no errorHandler', done => {
       server = createServer('tcp', opts => {
-        const logged = sendWithoutSocket(opts);
-        const lines = logged.filter(msg => msg.includes('Socket not created properly'));
-        assert.strictEqual(lines.length, 1, `the failure should be logged once, saw ${JSON.stringify(logged)}`);
-        done();
+        sendWithoutSocket(opts, logged => {
+          const lines = logged.filter(msg => msg.includes('Socket not created properly'));
+          assert.strictEqual(lines.length, 1, `the failure should be logged once, saw ${JSON.stringify(logged)}`);
+          done();
+        });
       });
     });
 
     it('should contain an errorHandler that throws', done => {
       server = createServer('tcp', opts => {
-        const logged = sendWithoutSocket(Object.assign(opts, {
+        sendWithoutSocket(Object.assign(opts, {
           errorHandler(err) {
             throw new Error(`handler boom for ${err.message}`);
           }
-        }));
-        const contained = logged.filter(msg => msg.includes('handler boom for Socket not created properly'));
-        assert.strictEqual(contained.length, 1,
-          `the throw should be reported once with console.error, saw ${JSON.stringify(logged)}`);
+        }), logged => {
+          const expected = 'handler boom for Error sending hot-shots message: Error: Socket not created properly';
+          const contained = logged.filter(msg => msg.includes(expected));
+          assert.strictEqual(contained.length, 1,
+            `the throw should be reported once with console.error, saw ${JSON.stringify(logged)}`);
+          done();
+        });
+      });
+    });
+  });
+
+  it('should log the failure of a multi-metric send with no callback or errorHandler', done => {
+    const stream = new PassThrough();
+    stream.destroy();
+    const client = createHotShotsClient({ protocol: 'stream', stream: stream }, 'client');
+    const originalConsoleError = console.error;
+    const logged = [];
+    console.error = msg => logged.push(String(msg));
+    client.increment(['one', 'two']);
+    setTimeout(() => {
+      console.error = originalConsoleError;
+      client.close(() => {
+        assert.strictEqual(logged.length, 2, `each failed metric should be logged, saw ${JSON.stringify(logged)}`);
+        logged.forEach(msg => assert.ok(msg.includes('Stream is destroyed'), msg));
+        done();
+      });
+    }, 20);
+  });
+
+  it('should log every metric of a multi-metric send rather than throw when dnsError is set', done => {
+    const client = createHotShotsClient({ host: '127.0.0.1', port: 8125 }, 'client');
+    const originalConsoleError = console.error;
+    const logged = [];
+    client.dnsError = new Error('dns boom');
+    console.error = msg => logged.push(String(msg));
+    let thrown = null;
+    try {
+      client.increment(['one', 'two']);
+    } catch (err) {
+      thrown = err;
+    }
+    setTimeout(() => {
+      console.error = originalConsoleError;
+      client.dnsError = null;
+      client.close(() => {
+        assert.strictEqual(thrown, null, `the send should not throw, threw ${thrown}`);
+        assert.strictEqual(logged.length, 2, `each failed metric should be logged, saw ${JSON.stringify(logged)}`);
+        logged.forEach(msg => assert.ok(msg.includes('dns boom'), msg));
+        done();
+      });
+    }, 20);
+  });
+
+  describe('an errorHandler that sends a metric on every failure', () => {
+    const originalConsoleError = console.error;
+
+    afterEach(() => {
+      console.error = originalConsoleError;
+      sinon.restore();
+    });
+
+    /**
+     * Builds a udp client whose errorHandler sends a metric each time it runs,
+     * and records what reaches errorHandler and console.error. The resends are
+     * capped so that a loop still ends.
+     * @param {Object} opts - client options added to the defaults
+     * @param {Function} [resend] - sends the handler's metric, given the client
+     * @returns {Object} the client, the errors errorHandler got, and the console lines
+     */
+    const createResendingClient = (opts, resend) => {
+      const state = { handlerErrors: [], logged: [] };
+      console.error = msg => state.logged.push(String(msg));
+      state.client = createHotShotsClient(Object.assign({
+        host: '127.0.0.1',
+        port: 8125,
+        errorHandler(err) {
+          state.handlerErrors.push(err);
+          if (state.handlerErrors.length < 50) {
+            (resend || (client => client.increment('from.handler')))(state.client);
+          }
+        }
+      }, opts), 'client');
+      return state;
+    };
+
+    /**
+     * Closes the client, sends one metric, and calls back once the failures
+     * that send causes have had time to arrive.
+     * @param {Object} state - from createResendingClient
+     * @param {Function} callback - called after the failures have settled
+     * @returns {void}
+     */
+    const sendAfterClose = (state, callback) => {
+      state.client.close(() => {
+        state.client.increment('after.close');
+        setTimeout(() => {
+          console.error = originalConsoleError;
+          callback();
+        }, 50);
+      });
+    };
+
+    /**
+     * Makes every send on the client's socket fail on a later tick, as a
+     * transport that keeps failing does.
+     * @param {Client} client - the client whose sends fail
+     * @returns {Function} puts the socket's own send back
+     */
+    const failEverySend = client => {
+      const socket = client.socket;
+      const realSend = socket.send;
+      socket.send = (buf, callback) => setImmediate(() => callback(new Error('agent down')));
+      return () => {
+        socket.send = realSend;
+      };
+    };
+
+    /**
+     * Takes the client's socket away, so every send fails as one with no socket.
+     * @param {Client} client - the client whose socket is removed
+     * @returns {Function} puts the socket back
+     */
+    const removeSocket = client => {
+      const socket = client.socket;
+      client.socket = null;
+      return () => {
+        client.socket = socket;
+      };
+    };
+
+    /**
+     * Waits for the failures to settle, puts the socket's sends back, closes
+     * the client, and calls back with what errorHandler and the console saw.
+     * @param {Object} state - from createResendingClient
+     * @param {Function} restoreSends - undoes failEverySend or removeSocket
+     * @param {number} wait - how long to let failures arrive, in ms
+     * @param {Function} callback - given the errorHandler error messages
+     * @returns {void}
+     */
+    const settleAndClose = (state, restoreSends, wait, callback) => {
+      setTimeout(() => {
+        console.error = originalConsoleError;
+        restoreSends();
+        state.client.close(() => callback(state.handlerErrors.map(err => err.message)));
+      }, wait);
+    };
+
+    it('should pass a failed metric sent on another client to that client\'s own errorHandler', done => {
+      const backupErrors = [];
+      const backup = createHotShotsClient({
+        host: '127.0.0.1',
+        port: 8125,
+        errorHandler: err => backupErrors.push(err.message)
+      }, 'client');
+      const restoreBackup = failEverySend(backup);
+      const state = createResendingClient({}, () => backup.increment('primary.failed'));
+      const restoreSends = failEverySend(state.client);
+      state.client.increment('app.metric');
+      settleAndClose(state, restoreSends, 50, messages => {
+        restoreBackup();
+        backup.close(() => {
+          assert.strictEqual(messages.length, 1);
+          assert.deepStrictEqual(backupErrors, ['Error sending hot-shots message: Error: agent down']);
+          done();
+        });
+      });
+    });
+
+    [
+      { name: 'one metric', stat: 'from.backup' },
+      { name: 'a multi-metric send', stat: ['from.backup', 'from.backup.too'] }
+    ].forEach(({ name, stat }) => {
+      [
+        { failure: 'a transport that keeps failing', breakSends: failEverySend },
+        { failure: 'a missing socket', breakSends: removeSocket }
+      ].forEach(({ failure, breakSends }) => {
+        it(`should not loop when two errorHandlers each send ${name} on the other client, with ${failure}`, done => {
+          let backupCalls = 0;
+          const state = createResendingClient({}, () => backup.increment('from.primary'));
+          const backup = createHotShotsClient({
+            host: '127.0.0.1',
+            port: 8125,
+            errorHandler: () => {
+              backupCalls++;
+              if (backupCalls < 50) {
+                state.client.increment(stat);
+              }
+            }
+          }, 'client');
+          const restoreBackup = breakSends(backup);
+          const restoreSends = breakSends(state.client);
+          state.client.increment('app.metric');
+          settleAndClose(state, restoreSends, 100, messages => {
+            restoreBackup();
+            backup.close(() => {
+              assert.strictEqual(messages.length, 1, `the primary's errorHandler ran ${messages.length} times`);
+              assert.strictEqual(backupCalls, 1, `the backup's errorHandler ran ${backupCalls} times`);
+              assert.strictEqual(state.logged.length, 1,
+                `the last failure should be logged, saw ${JSON.stringify(state.logged)}`);
+              done();
+            });
+          });
+        });
+      });
+    });
+
+    [
+      { name: 'a transport that keeps failing', failure: 'agent down', breakSends: failEverySend },
+      { name: 'a missing socket', failure: 'Socket not created properly', breakSends: removeSocket }
+    ].forEach(({ name, failure, breakSends }) => {
+      it(`should log a failed flush that errorHandler causes by overflowing the buffer, with ${name}`, done => {
+        // The handler's metric does not fit beside the app's, so sending it
+        // flushes the app's metric from inside errorHandler.
+        const state = createResendingClient({ maxBufferSize: 30, bufferFlushInterval: 60000 },
+          client => client.increment('handler.metric.long.name'));
+        const socket = state.client.socket;
+        const restoreSends = breakSends(state.client);
+        state.client.increment('app.metric');
+        socket.emit('error', new Error('socket trouble'));
+        settleAndClose(state, restoreSends, 50, messages => {
+          assert.deepStrictEqual(messages, ['socket trouble']);
+          const logged = state.logged.filter(msg => msg.includes(failure));
+          assert.strictEqual(logged.length, 1,
+            `the failed flush should be logged once, saw ${JSON.stringify(state.logged)}`);
+          done();
+        });
+      });
+    });
+
+    [
+      { mode: 'buffered', opts: { maxBufferSize: 1000, bufferFlushInterval: 60000 } },
+      { mode: 'aggregated', opts: { aggregation: { flushInterval: 60000 } } }
+    ].forEach(({ mode, opts }) => {
+      it(`should call errorHandler again only on the next flush for a metric it sends, ${mode}`, done => {
+        const state = createResendingClient(opts);
+        const restoreSends = failEverySend(state.client);
+        state.client.increment('app.metric');
+        state.client.flush();
+        setTimeout(() => {
+          const afterFirstFlush = state.handlerErrors.length;
+          // Holds only the metric errorHandler sent for the first failure.
+          state.client.flush();
+          settleAndClose(state, restoreSends, 50, messages => {
+            assert.strictEqual(afterFirstFlush, 1);
+            assert.strictEqual(messages.length, 2,
+              `errorHandler should see one failure per flush, saw ${JSON.stringify(messages)}`);
+            done();
+          });
+        }, 50);
+      });
+    });
+
+    /**
+     * Wraps a resend so that only the first errorHandler call makes it, since a
+     * metric sent from a later callback reaches errorHandler again.
+     * @param {Function} resend - given the client
+     * @returns {Function} the wrapped resend
+     */
+    const onlyOnce = resend => {
+      let called = false;
+      return client => {
+        if (!called) {
+          called = true;
+          resend(client);
+        }
+      };
+    };
+
+    it('should not recurse when the socket of an errorHandler\'s own metric cannot be created', done => {
+      const state = createResendingClient({
+        protocol: 'uds',
+        path: '/tmp/hot-shots-no-such-dir/no.sock',
+        maxBufferSize: 0
+      }, client => {
+        // The constructor reports its own failure before there is a client.
+        if (client) {
+          client.increment('from.handler');
+        }
+      });
+      state.handlerErrors.length = 0;
+      state.client.increment('app.metric');
+      setTimeout(() => {
+        console.error = originalConsoleError;
+        state.client.close(() => {
+          // The app metric's failed creation, its failed send, and the failed
+          // creation for the metric sent from that second report.
+          assert.strictEqual(state.handlerErrors.length, 3,
+            `errorHandler should be called a fixed number of times, saw ${state.handlerErrors.length}`);
+          done();
+        });
+      }, 50);
+    });
+
+    it('should log a failed metric sent from a flush callback that runs inside errorHandler', done => {
+      let ranInside = false;
+      const state = createResendingClient({}, onlyOnce(client => {
+        let returned = false;
+        // Nothing is buffered or in flight, so the flush calls back on this stack.
+        client.flush(() => {
+          ranInside = !returned;
+          client.increment('after.flush');
+        });
+        returned = true;
+      }));
+      const restoreSends = failEverySend(state.client);
+      state.client.socket.emit('error', new Error('socket trouble'));
+      settleAndClose(state, restoreSends, 50, messages => {
+        assert.ok(ranInside, 'the flush callback should run before flush returns');
+        assert.deepStrictEqual(messages, ['socket trouble']);
+        const logged = state.logged.filter(msg => msg.includes('agent down'));
+        assert.strictEqual(logged.length, 1,
+          `the flush callback's failed metric should be logged once, saw ${JSON.stringify(state.logged)}`);
+        done();
+      });
+    });
+
+    it('should pass a failed metric to errorHandler when sent from a flush callback that runs after it returns', done => {
+      const state = createResendingClient({}, onlyOnce(client => {
+        client.flush(() => client.increment('after.flush'));
+      }));
+      const restoreSends = failEverySend(state.client);
+      // The first failure's errorHandler flushes while the second send is in
+      // flight, so that flush calls back only once the second send drains.
+      state.client.increment('app.one');
+      state.client.increment('app.two');
+      settleAndClose(state, restoreSends, 50, messages => {
+        assert.strictEqual(messages.length, 3,
+          `errorHandler should see both app metrics and the flush callback's fail, saw ${JSON.stringify(messages)}`);
+        assert.deepStrictEqual(state.logged, []);
+        done();
+      });
+    });
+
+    it('should pass a failed metric to errorHandler when sent from the callback of a close it made', done => {
+      const state = createResendingClient({}, onlyOnce(client => {
+        client.close(() => {
+          client.increment('after.close');
+          setTimeout(() => {
+            console.error = originalConsoleError;
+            const messages = state.handlerErrors.map(err => err.message);
+            assert.strictEqual(messages.length, 2,
+              `errorHandler should see the socket error and the failed send, saw ${JSON.stringify(messages)}`);
+            assert.ok(messages[1].includes('Not running'), messages[1]);
+            assert.deepStrictEqual(state.logged, []);
+            done();
+          }, 50);
+        });
+      }));
+      state.client.socket.emit('error', new Error('socket trouble'));
+    });
+
+    it('should log a failed metric sent from errorHandler rather than pass it back to errorHandler', done => {
+      const state = createResendingClient({});
+      sendAfterClose(state, () => {
+        assert.strictEqual(state.handlerErrors.length, 1,
+          `errorHandler should see only the failed send after close, saw ${state.handlerErrors.length}`);
+        const logged = state.logged.filter(msg => msg.includes('Not running'));
+        assert.strictEqual(logged.length, 1,
+          `the handler's failed send should be logged once, saw ${JSON.stringify(state.logged)}`);
+        done();
+      });
+    });
+
+    it('should log a metric errorHandler sends to a closed cacheDns client rather than pass it back', done => {
+      sinon.stub(dns, 'lookup').callsFake((host, options, callback) => {
+        (typeof options === 'function' ? options : callback)(null, '127.0.0.1', 4);
+      });
+      const state = createResendingClient({ host: 'statsd.example', cacheDns: true });
+      sendAfterClose(state, () => {
+        assert.strictEqual(state.handlerErrors.length, 1,
+          `errorHandler should see only the refused send after close, saw ${state.handlerErrors.length}`);
+        assert.strictEqual(state.handlerErrors[0].code, constants.DNS_CLOSED_CODE);
+        assert.strictEqual(state.handlerErrors[0].hotShotsCode, constants.DNS_CLOSED_CODE);
+        const logged = state.logged.filter(msg => msg.includes('no longer accepted'));
+        assert.strictEqual(logged.length, 1,
+          `the handler's refused send should be logged once, saw ${JSON.stringify(state.logged)}`);
+        done();
+      });
+    });
+
+    it('should log a failed array of metrics sent from errorHandler rather than pass it back', done => {
+      const state = createResendingClient({}, client => {
+        client.increment(['first.from.handler', 'second.from.handler']);
+      });
+      sendAfterClose(state, () => {
+        assert.strictEqual(state.handlerErrors.length, 1,
+          `errorHandler should see only the failed send after close, saw ${state.handlerErrors.length}`);
+        const logged = state.logged.filter(msg => msg.includes('Not running'));
+        assert.strictEqual(logged.length, 1,
+          `the handler's failed array send should be logged once, saw ${JSON.stringify(state.logged)}`);
+        done();
+      });
+    });
+
+    it('should still give a metric errorHandler sends with a callback its failure', done => {
+      const callbackErrors = [];
+      const state = createResendingClient({}, client => {
+        client.increment('from.handler', 1, 1, [], err => callbackErrors.push(err));
+      });
+      sendAfterClose(state, () => {
+        assert.strictEqual(state.handlerErrors.length, 1);
+        assert.strictEqual(callbackErrors.length, 1, 'the handler\'s send should call back once');
+        assert.ok(callbackErrors[0] && callbackErrors[0].message.includes('Not running'),
+          `the callback should get the send failure, got ${callbackErrors[0]}`);
         done();
       });
     });
@@ -942,6 +1367,73 @@ describe('#errorHandling', () => {
     });
   });
 
+  describe('a send callback that throws on a deferred failure', () => {
+    let savedUncaught;
+    let uncaught;
+
+    beforeEach(() => {
+      // Swapped out so an escaping throw is recorded rather than failing the run
+      // from mocha's own handler, which would hide what the assertion checks.
+      savedUncaught = process.listeners('uncaughtException');
+      process.removeAllListeners('uncaughtException');
+      uncaught = [];
+      process.on('uncaughtException', err => uncaught.push(err));
+    });
+
+    afterEach(() => {
+      process.removeAllListeners('uncaughtException');
+      savedUncaught.forEach(listener => process.on('uncaughtException', listener));
+    });
+
+    /**
+     * Sends one metric whose callback throws, then checks a tick later that the
+     * throw was contained and reported rather than escaping.
+     * @param {Function} breakClient - puts statsd into a state that fails the send
+     * @param {Function} done - mocha callback
+     * @returns {void}
+     */
+    const assertContained = (breakClient, done) => {
+      const originalConsoleError = console.error;
+      const logged = [];
+      console.error = msg => logged.push(String(msg));
+      statsd = createHotShotsClient({ protocol: 'stream', stream: new EventEmitter() }, 'client');
+      statsd.socket.close = () => {}; // eslint-disable-line no-empty-function
+      breakClient(statsd);
+      statsd.increment('a', 1, () => {
+        throw new Error('callback boom');
+      });
+      setTimeout(() => {
+        console.error = originalConsoleError;
+        statsd = null;
+        // Passed to done rather than thrown: a throw here would land in the
+        // swapped-in uncaughtException listener and the test would time out.
+        try {
+          assert.deepStrictEqual(uncaught.map(err => err.message), [],
+            'the throw must not escape as an uncaught exception');
+          assert.ok(logged.some(msg => msg.includes('callback boom')),
+            `the throw should be reported with console.error, saw ${JSON.stringify(logged)}`);
+          done();
+        } catch (assertErr) {
+          done(assertErr);
+        }
+      }, 20);
+    };
+
+    it('is contained for a cached DNS error', done => {
+      assertContained(client => {
+        client.dnsError = new Error('cached lookup failure');
+      }, done);
+    });
+
+    it('is contained when the transport throws synchronously', done => {
+      assertContained(client => {
+        client.socket.send = () => {
+          throw new Error('sync transport failure');
+        };
+      }, done);
+    });
+  });
+
   testTypes().forEach(([description, serverType, clientType]) => {
     describe(description, () => {
       it('should not use errorHandler when there is not an error', done => {
@@ -996,7 +1488,7 @@ describe('#errorHandling', () => {
           const err = new Error('Boom!');
           statsd = createHotShotsClient(Object.assign(opts, {
             errorHandler(e) {
-              assert.strictEqual(e, err);
+              assert.strictEqual(e.message, `Error sending hot-shots message: ${err}`);
               ignoreErrors = true;
               done();
             }
@@ -1237,6 +1729,369 @@ describe('#errorHandling', () => {
                   });
                 });
               });
+            });
+          });
+
+          /**
+           * Builds a tcp client whose socket was refused inside the restart
+           * rate limit, so it is left destroyed rather than replaced, then
+           * clears the rate limit and starts an agent on the same port.
+           * @param {Object} options - extra client options
+           * @param {Function} onReady - called with the agent's received text
+           *   getter once a send would find the destroyed socket
+           * @returns {void}
+           */
+          function withDestroyedSocket(options, onReady) {
+            // A port with nothing listening yet, so the first connect is refused.
+            const probe = net.createServer();
+            probe.listen(0, '127.0.0.1', () => {
+              const port = probe.address().port;
+              probe.close(() => {
+                statsd = createHotShotsClient(Object.assign({
+                  protocol: 'tcp',
+                  host: '127.0.0.1',
+                  port,
+                  // Long enough that the refusal always lands inside it.
+                  tcpGracefulRestartRateLimit: 60000
+                }, options), 'client');
+                const refusedSocket = statsd.socket;
+                // Removed after the refusal: with no errorHandler, a failed
+                // send is emitted on this socket as well.
+                const onRefused = () => {
+                  refusedSocket.removeListener('error', onRefused);
+                  setImmediate(() => {
+                    refusedSocket.createdAt = Date.now() - 120000;
+                    let received = '';
+                    server = net.createServer(sock => {
+                      sock.on('data', chunk => {
+                        received += chunk.toString();
+                      });
+                    });
+                    server.listen(port, '127.0.0.1', () => onReady(() => received));
+                  });
+                };
+                refusedSocket.on('error', onRefused);
+              });
+            });
+          }
+
+          it('should send the rest of a burst on the replacement once a send finds the socket destroyed', (done) => {
+            withDestroyedSocket({
+              // eslint-disable-next-line no-empty-function
+              errorHandler() {}
+            }, () => {
+              const errors = [];
+              let calledBack = 0;
+              /**
+               * Records one send's result, and asserts once all have called back.
+               * @param {number} i - the send's position in the burst
+               * @returns {Function} the send callback
+               */
+              const onSent = i => err => {
+                errors[i] = err;
+                calledBack++;
+                if (calledBack !== 4) {
+                  return;
+                }
+                ignoreErrors = true;
+                statsd.close(() => {
+                  statsd = null;
+                  try {
+                    assert.strictEqual(errors[0] && errors[0].code, 'ERR_SOCKET_DESTROYED',
+                      'the send that found the socket destroyed should fail');
+                    assert.deepStrictEqual(errors.slice(1), [null, null, null],
+                      'the rest of the burst should go out on the replacement');
+                    done();
+                  } catch (assertErr) {
+                    done(assertErr);
+                  }
+                });
+              };
+              // A synchronous burst, as an unbuffered client sends one.
+              for (let i = 0; i < 4; i++) {
+                statsd.increment(`burst.${i}`, onSent(i));
+              }
+            });
+          });
+
+          it('should keep the replacement when the failure that led to it is reported past the rate limit', (done) => {
+            withDestroyedSocket({
+              // eslint-disable-next-line no-empty-function
+              errorHandler() {}
+            }, () => {
+              statsd.increment('finds.destroyed');
+              const replacement = statsd.socket;
+              // As if the event loop were blocked before the deferred report.
+              Date.now = () => realDateNow() + 120000;
+              // Past the deferred failure report.
+              setTimeout(() => {
+                Date.now = realDateNow;
+                const current = statsd.socket;
+                ignoreErrors = true;
+                statsd.close(() => {
+                  statsd = null;
+                  try {
+                    assert.strictEqual(current, replacement, 'the healthy replacement should not be replaced');
+                    done();
+                  } catch (assertErr) {
+                    done(assertErr);
+                  }
+                });
+              }, 50);
+            });
+          });
+
+          it('should send the rest of a burst on the replacement with no errorHandler or callback', (done) => {
+            withDestroyedSocket({}, received => {
+              const originalConsoleError = console.error;
+              // The send that finds the socket destroyed is logged.
+              // eslint-disable-next-line no-empty-function
+              console.error = () => {};
+              for (let i = 0; i < 4; i++) {
+                statsd.increment(`burst.${i}`);
+              }
+              setTimeout(() => {
+                console.error = originalConsoleError;
+                ignoreErrors = true;
+                const text = received();
+                statsd.close(() => {
+                  statsd = null;
+                  try {
+                    ['burst.1:', 'burst.2:', 'burst.3:'].forEach(name => {
+                      assert.ok(text.includes(name), `the agent should receive ${name} saw ${JSON.stringify(text)}`);
+                    });
+                    done();
+                  } catch (assertErr) {
+                    done(assertErr);
+                  }
+                });
+              }, 200);
+            });
+          });
+
+          it('should try a failed send\'s socket replacement once with no errorHandler or callback', (done) => {
+            withDestroyedSocket({}, () => {
+              const originalConnect = net.connect;
+              const originalConsoleError = console.error;
+              const logged = [];
+              net.connect = () => {
+                throw new Error('connect refused');
+              };
+              console.error = msg => logged.push(String(msg));
+              statsd.increment('finds.destroyed');
+              // Past the deferred failure report, where the failure is also
+              // emitted on the socket.
+              setTimeout(() => {
+                net.connect = originalConnect;
+                console.error = originalConsoleError;
+                ignoreErrors = true;
+                statsd.close(() => {
+                  statsd = null;
+                  try {
+                    const attempts = logged.filter(msg => msg.includes('Could not replace tcp connection'));
+                    assert.strictEqual(attempts.length, 1,
+                      `the replacement should be tried once, saw ${JSON.stringify(logged)}`);
+                    done();
+                  } catch (assertErr) {
+                    done(assertErr);
+                  }
+                });
+              }, 50);
+            });
+          });
+
+          it('should try a failed send\'s socket replacement once with an errorHandler', (done) => {
+            const handled = [];
+            withDestroyedSocket({
+              errorHandler(err) {
+                handled.push(err.message);
+              }
+            }, () => {
+              const originalConnect = net.connect;
+              net.connect = () => {
+                throw new Error('connect refused');
+              };
+              statsd.increment('finds.destroyed');
+              // Past the deferred failure report, which also reaches
+              // errorHandler.
+              setTimeout(() => {
+                net.connect = originalConnect;
+                ignoreErrors = true;
+                statsd.close(() => {
+                  statsd = null;
+                  try {
+                    const attempts = handled.filter(msg => msg.includes('Could not replace tcp connection'));
+                    assert.strictEqual(attempts.length, 1,
+                      `the replacement should be tried once, saw ${JSON.stringify(handled)}`);
+                    done();
+                  } catch (assertErr) {
+                    done(assertErr);
+                  }
+                });
+              }, 50);
+            });
+          });
+
+          it('should not retry a failing socket replacement from an errorHandler that sends a metric', (done) => {
+            let armed = false;
+            let depth = 0;
+            let maxDepth = 0;
+            let calls = 0;
+            withDestroyedSocket({
+              errorHandler() {
+                if (!armed) {
+                  return;
+                }
+                calls++;
+                depth++;
+                maxDepth = Math.max(maxDepth, depth);
+                // Bounded so the test ends even when the replacement recurses.
+                if (depth < 5 && calls < 20) {
+                  statsd.increment('from.handler');
+                }
+                depth--;
+              }
+            }, () => {
+              const originalConnect = net.connect;
+              net.connect = () => {
+                throw new Error('connect refused');
+              };
+              armed = true;
+              statsd.increment('finds.destroyed');
+              setTimeout(() => {
+                net.connect = originalConnect;
+                armed = false;
+                ignoreErrors = true;
+                statsd.close(() => {
+                  statsd = null;
+                  try {
+                    // One level for a send failure, and one for the failed
+                    // replacement a send from that handler tries. Deeper means
+                    // a send from the handler retried a replacement that was
+                    // still failing on the same stack.
+                    assert.ok(maxDepth <= 2, `the errorHandler re-entered ${maxDepth} deep`);
+                    done();
+                  } catch (assertErr) {
+                    done(assertErr);
+                  }
+                });
+              }, 50);
+            });
+          });
+
+          it('should wait out the rate limit before retrying a failed socket replacement', (done) => {
+            let armed = false;
+            let calls = 0;
+            const handled = [];
+            withDestroyedSocket({
+              errorHandler(err) {
+                if (!armed) {
+                  return;
+                }
+                calls++;
+                handled.push(err.message);
+                // Bounded so the test ends even when the failures multiply.
+                if (calls < 200) {
+                  statsd.increment('from.handler');
+                }
+              }
+            }, () => {
+              const originalConnect = net.connect;
+              net.connect = () => {
+                throw new Error('connect refused');
+              };
+              armed = true;
+              statsd.increment('finds.destroyed');
+              // Long enough for many turns of deferred failures, each of which
+              // sends a metric on the destroyed socket.
+              setTimeout(() => {
+                net.connect = originalConnect;
+                armed = false;
+                ignoreErrors = true;
+                statsd.close(() => {
+                  statsd = null;
+                  try {
+                    const attempts = handled.filter(msg => msg.includes('Could not replace tcp connection'));
+                    assert.strictEqual(attempts.length, 1,
+                      `a failed replacement should not be retried inside the rate limit, saw ${attempts.length} attempts`);
+                    done();
+                  } catch (assertErr) {
+                    done(assertErr);
+                  }
+                });
+              }, 50);
+            });
+          });
+
+          it('should retry a failed socket replacement once the rate limit has passed', (done) => {
+            const handled = [];
+            withDestroyedSocket({ errorHandler: err => handled.push(err.message) }, getReceived => {
+              const sentOn = statsd.socket;
+              const originalConnect = net.connect;
+              // Only Date is faked, so sockets and the test's own timer run as usual.
+              clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+              net.connect = () => {
+                throw new Error('connect refused');
+              };
+              statsd.increment('replacement.fails');
+              net.connect = originalConnect;
+              statsd.increment('inside.limit');
+              const replacedInsideLimit = statsd.socket !== sentOn;
+              clock.tick(60001);
+              statsd.increment('past.limit');
+              const replacedPastLimit = statsd.socket !== sentOn;
+              statsd.increment('recovered');
+              setTimeout(() => {
+                clock.restore();
+                clock = null;
+                ignoreErrors = true;
+                const received = getReceived();
+                statsd.close(() => {
+                  statsd = null;
+                  try {
+                    assert.ok(handled.some(msg => msg.includes('Could not replace tcp connection')),
+                      `the first replacement should fail, saw ${JSON.stringify(handled)}`);
+                    assert.ok(!replacedInsideLimit, 'the socket should not be replaced inside the rate limit');
+                    assert.ok(replacedPastLimit, 'the socket should be replaced once the rate limit has passed');
+                    assert.ok(received.includes('recovered:'),
+                      `the agent should receive recovered, saw ${JSON.stringify(received)}`);
+                    done();
+                  } catch (assertErr) {
+                    done(assertErr);
+                  }
+                });
+              }, 100);
+            });
+          });
+
+          it('should emit a send failure on the socket that made the send once that socket is replaced', (done) => {
+            withDestroyedSocket({}, () => {
+              const sentOn = statsd.socket;
+              const seen = [];
+              const logged = [];
+              const originalConsoleError = console.error;
+              sentOn.on('error', err => seen.push(err.message));
+              console.error = msg => logged.push(String(msg));
+              statsd.increment('finds.destroyed');
+              // Past the deferred failure report.
+              setTimeout(() => {
+                console.error = originalConsoleError;
+                const replaced = statsd.socket !== sentOn;
+                ignoreErrors = true;
+                statsd.close(() => {
+                  statsd = null;
+                  try {
+                    assert.ok(replaced, 'the destroyed socket should have been replaced');
+                    assert.ok(seen.some(msg => msg.includes('Socket is destroyed')),
+                      `the failure should reach the socket that made the send, saw ${JSON.stringify(seen)}`);
+                    assert.strictEqual(logged.filter(msg => msg.includes('Socket is destroyed')).length, 1,
+                      `the failure should be logged once, saw ${JSON.stringify(logged)}`);
+                    done();
+                  } catch (assertErr) {
+                    done(assertErr);
+                  }
+                });
+              }, 50);
             });
           });
 
@@ -1878,6 +2733,74 @@ describe('#errorHandling', () => {
             });
           });
 
+          it('should send the rest of a burst on the replacement once a send fails with a connection error', (done) => {
+            const code = badUDSConnectionCode();
+            server = createServer('uds', opts => {
+              // unix-dgram calls its send callback synchronously. The first
+              // socket fails every send, as one connected to a receiver that
+              // has gone away does. Its replacement is a real socket.
+              const unixDgramModule = require('unix-dgram'); // eslint-disable-line global-require
+              const realCreateSocket = unixDgramModule.createSocket;
+              unixDgramModule.createSocket = function(type) {
+                const realSocket = realCreateSocket(type);
+                realSocket.send = function(buffer, callback) {
+                  callback(internalError(code, 'bad connection'));
+                };
+                return realSocket;
+              };
+              try {
+                statsd = createHotShotsClient(Object.assign(opts, {
+                  protocol: 'uds',
+                  maxBufferSize: 0,
+                  // eslint-disable-next-line no-empty-function
+                  errorHandler() {}
+                }), 'client');
+              } finally {
+                unixDgramModule.createSocket = realCreateSocket;
+              }
+              // Old enough to clear the graceful-restart rate limit.
+              statsd.socket.createdAt = Date.now() - 60000;
+              const errors = [];
+              let calledBack = 0;
+              /**
+               * Records one send's result, and asserts once all have called back.
+               * @param {number} i - the send's position in the burst
+               * @returns {Function} the send callback
+               */
+              const onSent = i => err => {
+                errors[i] = err;
+                calledBack++;
+                if (calledBack !== 4) {
+                  return;
+                }
+                ignoreErrors = true;
+                // The uds transport emits 'close' synchronously inside close(),
+                // so assert on a later tick: a throw here would escape into
+                // _close() and call this callback again.
+                statsd.close(() => setImmediate(() => {
+                  // Closed here, since afterEach only recognizes a uds server
+                  // through the client. A unix-dgram close is synchronous.
+                  server.close();
+                  server = null;
+                  statsd = null;
+                  try {
+                    assert.strictEqual(errors[0] && errors[0].code, code,
+                      'the send that failed should report its connection error');
+                    assert.deepStrictEqual(errors.slice(1), [null, null, null],
+                      'the rest of the burst should go out on the replacement');
+                    done();
+                  } catch (assertErr) {
+                    done(assertErr);
+                  }
+                }));
+              };
+              // A synchronous burst, as an unbuffered client sends one.
+              for (let i = 0; i < 4; i++) {
+                statsd.increment(`burst.${i}`, onSent(i));
+              }
+            });
+          });
+
           describe('#udsRetry', () => {
             /**
              * Create UDS test server
@@ -1919,6 +2842,306 @@ describe('#errorHandling', () => {
                 }
               };
             }
+
+            it('should still deliver a retry that lands inside close()\'s drain budget', (done) => {
+              const socketPath = path.join(__dirname, 'test-retry-drain.sock');
+              const received = [];
+              const udsServer = createUdsTestServer(socketPath, buf => received.push(buf.toString()));
+
+              if (!udsServer) {
+                return done();
+              }
+
+              // First attempt reports congestion; the retry falls at the default
+              // 100ms, well inside the drain budget (closingFlushInterval * 11).
+              const unixDgramModule = require('unix-dgram'); // eslint-disable-line global-require
+              const realCreateSocket = unixDgramModule.createSocket;
+              let attempts = 0;
+              unixDgramModule.createSocket = function(type) {
+                const realSocket = realCreateSocket(type);
+                const realSend = realSocket.send.bind(realSocket);
+                realSocket.send = function(buffer, callback) {
+                  attempts++;
+                  if (attempts === 1) {
+                    return process.nextTick(() => callback(internalError('CONGESTION', 'congestion')));
+                  }
+                  return realSend(buffer, callback);
+                };
+                return realSocket;
+              };
+
+              // Not assigned to the shared `statsd`; this test closes it itself.
+              const client = createHotShotsClient({
+                protocol: 'uds',
+                path: socketPath,
+                maxBufferSize: 0
+              }, 'client');
+
+              client.timing('drain.retry.metric', 100);
+
+              // Closing while the retry is still in backoff must not abandon it:
+              // the drain wait exists precisely to let an in-flight send finish,
+              // and cancelling retries any earlier would drop this metric.
+              client.close(() => {
+                setTimeout(() => {
+                  unixDgramModule.createSocket = realCreateSocket;
+                  udsServer.cleanup();
+                  assert.strictEqual(attempts, 2, 'the retry should have been attempted');
+                  assert.ok(received.some(msg => msg.includes('drain.retry.metric')),
+                    `the retried metric should still be delivered, saw ${JSON.stringify(received)}`);
+                  done();
+                }, 150);
+              });
+            });
+
+            it('should abandon a retry still waiting out its backoff when close() runs', (done) => {
+              const socketPath = path.join(__dirname, 'test-retry-abandon.sock');
+              const udsServer = createUdsTestServer(socketPath);
+
+              if (!udsServer) {
+                return done();
+              }
+
+              // Every attempt reports congestion, so the send is always sitting in
+              // a backoff timer rather than completing.
+              const unixDgramModule = require('unix-dgram'); // eslint-disable-line global-require
+              const realCreateSocket = unixDgramModule.createSocket;
+              unixDgramModule.createSocket = function(type) {
+                const realSocket = realCreateSocket(type);
+                realSocket.send = function(buffer, callback) {
+                  process.nextTick(() => callback(internalError('CONGESTION', 'congestion')));
+                };
+                return realSocket;
+              };
+
+              // Deliberately not assigned to the shared `statsd`: this test closes
+              // the client itself, and letting afterEach close it again races that
+              // close and trips a native assertion inside unix-dgram.
+              const client = createHotShotsClient({
+                protocol: 'uds',
+                path: socketPath,
+                udsRetryOptions: {
+                  // Long enough that the retry is certainly still pending at close.
+                  retries: 5,
+                  retryDelayMs: 2000,
+                  backoffFactor: 2
+                },
+                maxBufferSize: 0
+              }, 'client');
+
+              const state = { err: 'not called' };
+              client.timing('test.timer', 100, (err) => {
+                state.err = err;
+              });
+
+              // Let the first attempt fail and schedule its retry, then close.
+              setTimeout(() => {
+                client.close(() => {
+                  setImmediate(() => {
+                    unixDgramModule.createSocket = realCreateSocket;
+                    udsServer.cleanup();
+                    assert.ok(state.err && state.err !== 'not called',
+                      'the abandoned retry should fail its callback rather than hang');
+                    assert.strictEqual(state.err.code, constants.UDS_RETRY_CANCELLED_CODE);
+                    assert.strictEqual(state.err.hotShotsCode, constants.UDS_RETRY_CANCELLED_CODE);
+                    done();
+                  });
+                });
+              }, 50);
+            });
+
+            it('should not call back a non-retryable uds failure on the calling frame', (done) => {
+              const socketPath = path.join(__dirname, 'test-sync-fail.sock');
+              const udsServer = createUdsTestServer(socketPath);
+              if (!udsServer) {
+                return done();
+              }
+
+              // unix-dgram calls its send callback synchronously. Mirror that
+              // with an error that is not retried.
+              const unixDgramModule = require('unix-dgram'); // eslint-disable-line global-require
+              const realCreateSocket = unixDgramModule.createSocket;
+              unixDgramModule.createSocket = function(type) {
+                const realSocket = realCreateSocket(type);
+                realSocket.send = function(buffer, callback) {
+                  callback(internalError('EBADF', 'send EBADF'));
+                };
+                return realSocket;
+              };
+              const client = createHotShotsClient({ protocol: 'uds', path: socketPath, maxBufferSize: 0 }, 'client');
+              unixDgramModule.createSocket = realCreateSocket;
+
+              const state = { onCallingFrame: true, ranOnCallingFrame: null, error: null };
+              client.increment('sync.fail', err => {
+                state.error = err;
+                state.ranOnCallingFrame = state.onCallingFrame;
+              });
+              state.onCallingFrame = false;
+
+              setImmediate(() => {
+                // The uds transport emits 'close' synchronously inside close(),
+                // so assert on a later tick: a throw here would escape into
+                // _close() and call this callback a second time.
+                client.close(() => setImmediate(() => {
+                  udsServer.cleanup();
+                  assert.ok(state.error, 'the send should fail');
+                  assert.strictEqual(state.ranOnCallingFrame, false,
+                    'the failure callback must not run on the calling frame');
+                  done();
+                }));
+              });
+            });
+
+            it('should call a uds send callback once when it throws on success', (done) => {
+              const socketPath = path.join(__dirname, 'test-sync-throw.sock');
+              const udsServer = createUdsTestServer(socketPath);
+              if (!udsServer) {
+                return done();
+              }
+
+              const unixDgramModule = require('unix-dgram'); // eslint-disable-line global-require
+              const realCreateSocket = unixDgramModule.createSocket;
+              unixDgramModule.createSocket = function(type) {
+                const realSocket = realCreateSocket(type);
+                realSocket.send = function(buffer, callback) {
+                  callback();
+                };
+                return realSocket;
+              };
+              const client = createHotShotsClient({ protocol: 'uds', path: socketPath, maxBufferSize: 0 }, 'client');
+              unixDgramModule.createSocket = realCreateSocket;
+
+              const originalConsoleError = console.error;
+              const logged = [];
+              console.error = msg => logged.push(String(msg));
+              let calls = 0;
+              client.increment('throws', () => {
+                calls++;
+                throw new Error('callback boom');
+              });
+
+              setImmediate(() => {
+                console.error = originalConsoleError;
+                // Asserted on a later tick; see the calling-frame test above.
+                client.close(() => setImmediate(() => {
+                  udsServer.cleanup();
+                  assert.strictEqual(calls, 1, `the callback should run once, ran ${calls} times`);
+                  assert.ok(logged.some(msg => msg.includes('callback boom')),
+                    `the throw should be reported, saw ${JSON.stringify(logged)}`);
+                  done();
+                }));
+              });
+            });
+
+            it('should call back once when uds retries are exhausted', (done) => {
+              const socketPath = path.join(__dirname, 'test-retry-exhaust.sock');
+              const udsServer = createUdsTestServer(socketPath);
+              if (!udsServer) {
+                return done();
+              }
+
+              const unixDgramModule = require('unix-dgram'); // eslint-disable-line global-require
+              const realCreateSocket = unixDgramModule.createSocket;
+              unixDgramModule.createSocket = function(type) {
+                const realSocket = realCreateSocket(type);
+                realSocket.send = function(buffer, callback) {
+                  callback(internalError('CONGESTION', 'congestion'));
+                };
+                return realSocket;
+              };
+              const client = createHotShotsClient({
+                protocol: 'uds',
+                path: socketPath,
+                maxBufferSize: 0,
+                udsRetryOptions: { retries: 1, retryDelayMs: 1, maxRetryDelayMs: 1 }
+              }, 'client');
+              unixDgramModule.createSocket = realCreateSocket;
+
+              const errors = [];
+              client.increment('exhausted', err => errors.push(err));
+
+              setTimeout(() => {
+                // Asserted on a later tick; see the calling-frame test above.
+                client.close(() => setImmediate(() => {
+                  udsServer.cleanup();
+                  assert.strictEqual(errors.length, 1, `expected one callback, saw ${errors.length}`);
+                  assert.ok(errors[0] && errors[0].message.includes('congestion'),
+                    `expected the congestion error, saw ${errors[0] && errors[0].message}`);
+                  done();
+                }));
+              }, 50);
+            });
+
+            it('should drop the oldest pending retry past the cap rather than grow without bound', (done) => {
+              const socketPath = path.join(__dirname, 'test-retry-cap.sock');
+              const udsServer = createUdsTestServer(socketPath);
+
+              if (!udsServer) {
+                return done();
+              }
+
+              // Every attempt reports congestion, so every send parks in a
+              // backoff timer holding its buffer and never completes. Without a
+              // cap this is the same unbounded growth the tcp/stream and DNS
+              // paths already bound.
+              const unixDgramModule = require('unix-dgram'); // eslint-disable-line global-require
+              const realCreateSocket = unixDgramModule.createSocket;
+              unixDgramModule.createSocket = function(type) {
+                const realSocket = realCreateSocket(type);
+                realSocket.send = function(buffer, callback) {
+                  process.nextTick(() => callback(internalError('CONGESTION', 'congestion')));
+                };
+                return realSocket;
+              };
+
+              // Closed by this test, not by afterEach: closing twice races the
+              // native unix-dgram socket.
+              const client = createHotShotsClient({
+                protocol: 'uds',
+                path: socketPath,
+                udsRetryOptions: {
+                  // Long enough that no retry fires during the test.
+                  retries: 5,
+                  retryDelayMs: 60000,
+                  backoffFactor: 2
+                },
+                maxBufferSize: 0
+              }, 'client');
+
+              const overflow = 25;
+              const total = constants.UDS_MAX_PENDING_RETRIES + overflow;
+              const dropped = [];
+              for (let i = 0; i < total; i++) {
+                client.timing(`capped.${i}`, 100, err => {
+                  if (err && err.code === constants.UDS_RETRY_QUEUE_FULL_CODE &&
+                    err.hotShotsCode === constants.UDS_RETRY_QUEUE_FULL_CODE) {
+                    dropped.push(i);
+                  }
+                });
+              }
+
+              // Drops are deferred a tick, and each send needs a tick to report
+              // congestion before it parks, so let the whole batch settle.
+              setTimeout(() => {
+                client.close(() => {
+                  setImmediate(() => {
+                    unixDgramModule.createSocket = realCreateSocket;
+                    udsServer.cleanup();
+                    assert.strictEqual(dropped.length, overflow,
+                      `exactly the ${overflow} oldest sends should be dropped, saw ${dropped.length}`);
+                    // The oldest are the ones evicted, so the dropped indexes are
+                    // the first `overflow` sends in order.
+                    const expected = [];
+                    for (let i = 0; i < overflow; i++) {
+                      expected.push(i);
+                    }
+                    assert.deepStrictEqual(dropped, expected,
+                      'the cap should evict the oldest pending retry, not the newest');
+                    done();
+                  });
+                });
+              }, 300);
+            });
 
             it('should retry UDS send with exponential backoff on failure', (done) => {
               const socketPath = path.join(__dirname, 'test-retry.sock');
@@ -1988,6 +3211,7 @@ describe('#errorHandling', () => {
               // Mock unix-dgram socket to always fail
               const unixDgramModule = require('unix-dgram'); // eslint-disable-line global-require
               const realCreateSocket = unixDgramModule.createSocket;
+              let reported = false;
               unixDgramModule.createSocket = function(type) {
                 const realSocket = realCreateSocket(type);
                 realSocket.send = function(buffer, callback) {
@@ -2004,8 +3228,15 @@ describe('#errorHandling', () => {
                   retries: 5,
                 },
                 maxBufferSize: 0,
+                // Only the first error is the one under test. close() may report
+                // a second one later if it gives up on its final flush, so this
+                // must not assume a single invocation.
                 errorHandler: (err) => {
                   assert.ok(err);
+                  if (reported) {
+                    return;
+                  }
+                  reported = true;
                   // restore
                   unixDgramModule.createSocket = realCreateSocket;
                   // clean up the uds server to avoid hanging the test
@@ -2019,28 +3250,52 @@ describe('#errorHandling', () => {
 
             it('should not retry when udsRetries is 0', (done) => {
               const socketPath = path.join(__dirname, 'test-no-retry.sock');
+              const udsServer = createUdsTestServer(socketPath);
+              if (!udsServer) {
+                return done();
+              }
 
-              // Don't create a server to simulate connection failure
-              let errorCount = 0;
-              const client = statsd = createHotShotsClient({
+              const unixDgramModule = require('unix-dgram'); // eslint-disable-line global-require
+              const realCreateSocket = unixDgramModule.createSocket;
+              let sendAttempts = 0;
+              unixDgramModule.createSocket = function(type) {
+                const realSocket = realCreateSocket(type);
+                realSocket.send = function(buffer, callback) {
+                  sendAttempts++;
+                  process.nextTick(() => callback(internalError('CONGESTION', 'congestion')));
+                };
+                return realSocket;
+              };
+
+              const client = createHotShotsClient({
                 protocol: 'uds',
                 path: socketPath,
                 udsRetryOptions: {
-                  retries: 0
+                  retries: 0,
+                  retryDelayMs: 5
                 },
-                maxBufferSize: 1,
-                errorHandler: (err) => {
-                  errorCount++;
-                  assert.ok(err);
-                  // The constructor reports the failed connect, and the send
-                  // below reports it again when it cannot recreate the socket.
-                  if (errorCount === 1) {
-                    done();
-                  }
-                }
+                maxBufferSize: 0
               }, 'client');
+              unixDgramModule.createSocket = realCreateSocket;
 
-              client.timing('test.timer', 100);
+              let sendError = null;
+              client.timing('test.timer', 100, err => {
+                sendError = err;
+              });
+              // Long enough for several retries at this delay.
+              setTimeout(() => {
+                client.close(() => {
+                  // A uds close calls back inside socket.close(), where a failed
+                  // assertion would be taken for a close error.
+                  setImmediate(() => {
+                    udsServer.cleanup();
+                    assert.ok(sendError && sendError.message.includes('congestion'),
+                      `the send should fail with the congestion error, saw ${sendError}`);
+                    assert.strictEqual(sendAttempts, 1, 'the send should be tried once');
+                    done();
+                  });
+                });
+              }, 60);
             });
 
             it('should handle slow server that causes buffer overflow', function(done) {
@@ -2063,6 +3318,15 @@ describe('#errorHandling', () => {
                   return;
                 }
                 cleanedUp = true;
+                // Stop the afterEach from blocking on this client. Its
+                // udsRetryOptions allow 20 attempts at up to 800ms, so a send
+                // still mid-retry here can take far longer to settle than
+                // close()'s FLUSH_TIMEOUT budget. Close it without
+                // waiting so the shared afterEach does not race that budget.
+                if (statsd === client) {
+                  statsd = null;
+                }
+                client.close();
                 udsServer.cleanup();
                 // restore unix-dgram createSocket if we patched it
                 try {

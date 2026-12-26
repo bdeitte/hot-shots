@@ -110,17 +110,19 @@ describe('#transportDefaultErrorListener', () => {
           client.increment('after.close');
         } catch (err) {
           thrown = err;
-        } finally {
+        }
+        // The failure is reported on a later tick.
+        setTimeout(() => {
           console.error = originalConsoleError;
-        }
-        try {
-          assert.strictEqual(thrown, null, `the send should not throw, threw ${thrown && thrown.message}`);
-          const lines = logged.filter(msg => msg.includes('Stream is destroyed'));
-          assert.strictEqual(lines.length, 1, `the failure should be logged once, saw ${JSON.stringify(logged)}`);
-          done();
-        } catch (assertErr) {
-          done(assertErr);
-        }
+          try {
+            assert.strictEqual(thrown, null, `the send should not throw, threw ${thrown && thrown.message}`);
+            const lines = logged.filter(msg => msg.includes('Stream is destroyed'));
+            assert.strictEqual(lines.length, 1, `the failure should be logged once, saw ${JSON.stringify(logged)}`);
+            done();
+          } catch (assertErr) {
+            done(assertErr);
+          }
+        }, 20);
       });
     });
   });

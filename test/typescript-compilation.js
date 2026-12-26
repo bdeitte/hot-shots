@@ -205,6 +205,193 @@ describe('#typescript', function () {
     );
   });
 
+  // types.d.mts re-exports an explicit list, so a type added to types.d.ts is
+  // reachable through the `require` condition while the `import` one still
+  // rejects it. SendError shipped that way once. Both conditions are covered
+  // below so the two entry points cannot drift apart again.
+  it('should compile a SendError import with moduleResolution NodeNext (ESM)', () => {
+    fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ type: 'module' }));
+    compileTs(
+      {
+        compilerOptions: {
+          target: 'esnext',
+          module: 'NodeNext',
+          moduleResolution: 'NodeNext',
+          strict: true,
+          noEmit: true,
+        },
+      },
+      [
+        'import { SendError, StatsD } from \'hot-shots\';',
+        'const handler = (err: SendError): void => {',
+        '  if (err.hotShotsCode === \'HOTSHOTS_DNS_COOLDOWN\' || err.code === \'ENOTFOUND\') {',
+        '    console.error(err.message);',
+        '  }',
+        '};',
+        'const client = new StatsD({ mock: true, errorHandler: handler });',
+        'client.increment(\'test\', 1, (error?: SendError) => { void error; });',
+        'client.close();',
+      ].join('\n')
+    );
+  });
+
+  it('should compile a SendError import with moduleResolution NodeNext (CJS)', () => {
+    compileTs(
+      {
+        compilerOptions: {
+          target: 'es2020',
+          module: 'NodeNext',
+          moduleResolution: 'NodeNext',
+          strict: true,
+          noEmit: true,
+        },
+      },
+      [
+        'import { SendError, StatsD } from \'hot-shots\';',
+        'const handler = (err: SendError): void => {',
+        '  if (err.hotShotsCode === \'HOTSHOTS_DNS_COOLDOWN\' || err.code === \'ENOTFOUND\') {',
+        '    console.error(err.message);',
+        '  }',
+        '};',
+        'const client = new StatsD({ mock: true, errorHandler: handler });',
+        'client.increment(\'test\', 1, (error?: SendError) => { void error; });',
+        'client.close();',
+      ].join('\n')
+    );
+  });
+
+  // unix-dgram reports numeric codes: 1 for congestion, and negative errnos.
+  it('should compile a SendError handler matching a numeric uds error code', () => {
+    compileTs(
+      {
+        compilerOptions: {
+          target: 'es2020',
+          module: 'NodeNext',
+          moduleResolution: 'NodeNext',
+          strict: true,
+          noEmit: true,
+        },
+      },
+      [
+        'import { SendError, StatsD } from \'hot-shots\';',
+        'const handler = (err: SendError): void => {',
+        '  if (err.code === 1) {',
+        '    console.error(\'uds receiver congested\');',
+        '  }',
+        '};',
+        'const client = new StatsD({ mock: true, errorHandler: handler });',
+        'client.close();',
+      ].join('\n')
+    );
+  });
+
+  // Widening errorHandler and StatsCb from Error to SendError must stay
+  // backwards compatible: a handler a caller already declared with plain Error
+  // is still assignable, since parameters are contravariant.
+  it('should still accept an errorHandler and callback declared with plain Error', () => {
+    fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ type: 'module' }));
+    compileTs(
+      {
+        compilerOptions: {
+          target: 'esnext',
+          module: 'NodeNext',
+          moduleResolution: 'NodeNext',
+          strict: true,
+          noEmit: true,
+        },
+      },
+      [
+        'import { StatsD } from \'hot-shots\';',
+        'const legacyHandler = (err: Error): void => { console.error(err.message); };',
+        'const client = new StatsD({ mock: true, errorHandler: legacyHandler });',
+        'client.increment(\'test\', 1, (error?: Error) => { void error; });',
+        'client.close();',
+      ].join('\n')
+    );
+  });
+
+  // ErrnoException is the usual way to read `code` with no SendError type, and
+  // declares it as a string.
+  it('should still accept an errorHandler and callback declared with NodeJS.ErrnoException', () => {
+    compileTs(
+      {
+        compilerOptions: {
+          target: 'es2020',
+          module: 'NodeNext',
+          moduleResolution: 'NodeNext',
+          strict: true,
+          noEmit: true,
+          types: ['node'],
+        },
+      },
+      [
+        'import { StatsD } from \'hot-shots\';',
+        'const legacyHandler = (err: NodeJS.ErrnoException): void => { console.error(err.code); };',
+        'const client = new StatsD({ mock: true, errorHandler: legacyHandler });',
+        'client.errorHandler = legacyHandler;',
+        'client.childClient({ errorHandler: legacyHandler });',
+        'client.increment(\'test\', 1, (error?: NodeJS.ErrnoException) => { void error; });',
+        'client.close();',
+      ].join('\n')
+    );
+  });
+
+  it('should require narrowing the code of a SendError before using it as a string', () => {
+    compileTs(
+      {
+        compilerOptions: {
+          target: 'es2020',
+          module: 'NodeNext',
+          moduleResolution: 'NodeNext',
+          strict: true,
+          noEmit: true,
+        },
+      },
+      [
+        'import { StatsD } from \'hot-shots\';',
+        // The parameters are left untyped, so this also checks they are inferred.
+        'const client = new StatsD({ mock: true, errorHandler: err => {',
+        '  // @ts-expect-error code can be undefined',
+        '  err.code.toUpperCase();',
+        '  if (err.code) {',
+        '    // @ts-expect-error code can be a number',
+        '    err.code.toUpperCase();',
+        '  }',
+        '  if (typeof err.code === \'string\') {',
+        '    err.code.toUpperCase();',
+        '  }',
+        '} });',
+        'client.increment(\'test\', 1, error => {',
+        '  // @ts-expect-error code can be a number',
+        '  if (error && error.code) { error.code.toUpperCase(); }',
+        '});',
+        'client.close();',
+      ].join('\n')
+    );
+  });
+
+  it('should compile assigning a SendError errorHandler after construction (ESM)', () => {
+    fs.writeFileSync(path.join(tmpDir, 'package.json'), JSON.stringify({ type: 'module' }));
+    compileTs(
+      {
+        compilerOptions: {
+          target: 'esnext',
+          module: 'NodeNext',
+          moduleResolution: 'NodeNext',
+          strict: true,
+          noEmit: true,
+        },
+      },
+      [
+        'import { StatsD, SendError } from \'hot-shots\';',
+        'const client = new StatsD({ mock: true });',
+        'client.errorHandler = (err: SendError): void => { console.error(err.hotShotsCode); };',
+        'client.errorHandler = undefined;',
+        'client.close();',
+      ].join('\n')
+    );
+  });
+
   it('should compile assigning and clearing errorHandler after construction', () => {
     compileTs(
       {
