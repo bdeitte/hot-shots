@@ -515,6 +515,61 @@ describe('#transportBackpressure', () => {
       });
     });
 
+    it('gives a new burst its own grace period on a stream that empties without a drain event', done => {
+      const refused = [];
+      // The backlog passes the cap but never the highWaterMark, so Node does
+      // not emit 'drain' for it.
+      const stream = new Writable({
+        highWaterMark: 1024 * 1024,
+        write: (chunk, encoding, callback) => setImmediate(callback)
+      });
+      const client = createHotShotsClient({
+        protocol: 'stream',
+        stream: stream,
+        maxPendingWriteBytes: 1000,
+        errorHandler: err => refused.push(err.code || err.message)
+      }, 'client');
+
+      stream.write('x'.repeat(2000));
+      client.increment('starts.the.grace.period');
+      waitFor(() => stream.writableLength === 0, 1000, () => {
+        passGracePeriod();
+        stream.write('x'.repeat(2000));
+        client.increment('in.a.new.burst');
+        client.close(() => {
+          assert.deepStrictEqual(refused, []);
+          done();
+        });
+      });
+    });
+
+    it('gives a burst written by an earlier drain listener its own grace period', done => {
+      const refused = [];
+      const stream = new Writable({
+        highWaterMark: 1,
+        write: (chunk, encoding, callback) => setImmediate(callback)
+      });
+      const client = createHotShotsClient({
+        protocol: 'stream',
+        stream: stream,
+        maxPendingWriteBytes: 1000,
+        errorHandler: err => refused.push(err.code || err.message)
+      }, 'client');
+
+      // Registered before hot-shots sees the backlog and listens itself.
+      stream.once('drain', () => {
+        passGracePeriod();
+        stream.write('x'.repeat(2000));
+        client.increment('in.a.new.burst');
+        client.close(() => {
+          assert.deepStrictEqual(refused, []);
+          done();
+        });
+      });
+      stream.write('x'.repeat(2000));
+      client.increment('starts.the.grace.period');
+    });
+
     it('reports a refused write as a queue drop, not a writer error', done => {
       const stream = new PassThrough();
       // Nothing reads from the stream, so writes accumulate in it.
@@ -624,7 +679,7 @@ describe('#transportBackpressure', () => {
         client.close(() => {
           console.error = originalConsoleError;
           const refusals = logged.filter(msg => msg.includes('waiting to flush'));
-          const summaries = logged.filter(msg => msg.includes('more metrics'));
+          const summaries = logged.filter(msg => msg.includes('more sends'));
           assert.strictEqual(refusals.length, 1, `one refusal should be logged, saw ${refusals.length}`);
           assert.strictEqual(summaries.length, 1, `one summary should be logged, saw ${summaries.length}`);
           done();
@@ -659,13 +714,39 @@ describe('#transportBackpressure', () => {
             console.error = originalConsoleError;
             assert.strictEqual(refusals.length, 1,
               `the handler's refused sends should be logged once, saw ${refusals.length}`);
-            // One report for each of the handler's 20 array sends, less the one logged.
-            assert.ok(logged.some(msg => msg.includes('dropped 19 more')),
-              `every refused array send should be counted, saw ${JSON.stringify(logged)}`);
+            // Two sends from each of the handler's 20 calls, less the one logged.
+            assert.ok(logged.some(msg => msg.includes('dropped 39 more sends')),
+              `every refused send should be counted, saw ${JSON.stringify(logged)}`);
             done();
           });
         }, 50);
       });
+    });
+
+    it('logs a refusal that follows another failure in an array errorHandler sends', done => {
+      const logged = [];
+      const client = createHotShotsClient({
+        protocol: 'stream',
+        stream: new PassThrough(),
+        errorHandler: () => client.increment(['write.fails', 'refused'])
+      }, 'client');
+      client.socket.send = (buf, callback) => {
+        const error = String(buf).startsWith('refused') ?
+          Object.assign(new Error('queue full'), { hotShotsCode: constants.WRITE_QUEUE_FULL_CODE }) :
+          new Error('write failed');
+        setImmediate(() => callback(error));
+      };
+      const originalConsoleError = console.error;
+      console.error = msg => logged.push(String(msg));
+      client.increment('start');
+      setTimeout(() => {
+        client.close(() => {
+          console.error = originalConsoleError;
+          assert.strictEqual(logged.filter(msg => msg.includes('write failed')).length, 1, JSON.stringify(logged));
+          assert.strictEqual(logged.filter(msg => msg.includes('queue full')).length, 1, JSON.stringify(logged));
+          done();
+        });
+      }, 50);
     });
 
     it('logs a refusal and a count every REFUSAL_LOG_INTERVAL_MS while a peer stays stalled', done => {
@@ -692,10 +773,10 @@ describe('#transportBackpressure', () => {
             client.increment('refused.metric');
           }
           setTimeout(() => {
-            const duringStall = logged.filter(msg => msg.includes('more metrics'));
+            const duringStall = logged.filter(msg => msg.includes('more sends'));
             client.close(() => {
               console.error = originalConsoleError;
-              const summaries = logged.filter(msg => msg.includes('more metrics'));
+              const summaries = logged.filter(msg => msg.includes('more sends'));
               assert.strictEqual(duringStall.length, 1,
                 `one count should be logged during the stall, saw ${JSON.stringify(duringStall)}`);
               assert.ok(duringStall[0].includes('dropped 9 more'), duringStall[0]);
@@ -735,7 +816,7 @@ describe('#transportBackpressure', () => {
         setTimeout(() => {
           client.close(() => {
             console.error = originalConsoleError;
-            const summary = logged.filter(msg => msg.includes('more metrics'));
+            const summary = logged.filter(msg => msg.includes('more sends'));
             assert.strictEqual(summary.length, 1,
               `close should log one summary of the held-back refusals, saw ${JSON.stringify(logged)}`);
             assert.ok(summary[0].includes('999'),
@@ -770,7 +851,7 @@ describe('#transportBackpressure', () => {
         setTimeout(() => {
           client.close(() => {
             console.error = originalConsoleError;
-            const summary = logged.filter(msg => msg.includes('more metrics'));
+            const summary = logged.filter(msg => msg.includes('more sends'));
             assert.strictEqual(summary.length, 1,
               'closing the parent should log one summary of the child\'s held-back refusals, ' +
               `saw ${JSON.stringify(logged)}`);

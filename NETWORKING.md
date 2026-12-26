@@ -71,8 +71,8 @@ When a failure goes to the console, queue-full refusals (QUEUE_FULL_CODES) are l
 emitted as 'error' on the socket, at most once per REFUSAL_LOG_INTERVAL_MS (60 s), so a
 stalled peer does not log a line per metric. The rest are counted, and the count is logged
 with the next refusal logged or when the client closes. No timer is used, so after a stall
-ends the count waits for one of those. An array send counts once. To see every refusal, use
-errorHandler or a send callback. A parent and its children share the count (_refusalLog), as
+ends the count waits for one of those. It counts sends, and a buffered send can hold many
+metrics. To see every refusal, use errorHandler or a send callback. A parent and its children share the count (_refusalLog), as
 they share the socket.
 
 ## Invariants
@@ -165,9 +165,9 @@ flowchart TD
 The write cap exists because Node queues writes without limit while a socket is connecting
 or its peer is not keeping up. A socket that has stayed over maxPendingWriteBytes (default
 1 MiB, Infinity for no cap) for WRITE_QUEUE_GRACE_MS (1 s) refuses sends until its backlog is
-back under the cap (createWriteGate). The backlog is checked on each send, and a 'drain'
-event also restarts the grace period, since an application can write to its own stream
-between sends. Being over is not enough by itself: writableLength only
+back under the cap (createWriteGate). The backlog is checked on each send,
+when an accepted send completes, and on 'drain', since an application can write to its own
+stream between sends. Being over is not enough by itself: writableLength only
 falls once Node has flushed a whole batch, so a burst to a healthy peer stays counted in full
 for a while. Memory is therefore bounded by the cap plus what the application writes in the
 grace period. A burst too big for its peer to take within the grace period has the sends after
