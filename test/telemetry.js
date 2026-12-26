@@ -575,10 +575,13 @@ describe('#telemetry', () => {
 
         statsd.increment('test.counter', 1, err => {
           dns.lookup = originalLookup;
-          assert.strictEqual(err.hotShotsCode, 'HOTSHOTS_DNS_LOOKUP_FAILED');
-          assert.strictEqual(statsd.telemetry.packetsDroppedWriter, 1);
-          assert.strictEqual(statsd.telemetry.packetsDroppedQueue, 0);
-          done();
+          // Outside the callback, which has its throws contained.
+          setImmediate(() => {
+            assert.strictEqual(err.hotShotsCode, 'HOTSHOTS_DNS_LOOKUP_FAILED');
+            assert.strictEqual(statsd.telemetry.packetsDroppedWriter, 1);
+            assert.strictEqual(statsd.telemetry.packetsDroppedQueue, 0);
+            done();
+          });
         });
       });
     });

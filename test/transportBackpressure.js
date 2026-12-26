@@ -299,7 +299,9 @@ describe('#transportBackpressure', () => {
 
       setImmediate(() => {
         passGracePeriod();
-        statsd.increment('one.more', 1, err => callback(err || null));
+        // Called back outside the send callback, which has its throws contained,
+        // so that a failed assertion is reported.
+        statsd.increment('one.more', 1, err => setImmediate(() => callback(err || null)));
         // The refuse-or-write decision was made synchronously above. Start
         // reading only now, so a write that was accepted can actually complete
         // and call back; nothing reads a PassThrough on its own.
@@ -531,7 +533,8 @@ describe('#transportBackpressure', () => {
       // period, so that nothing refuses a burst at a healthy peer.
       setImmediate(() => {
         passGracePeriod();
-        statsd.increment('one.past.the.cap', 1, err => {
+        // Asserted outside the send callback, which has its throws contained.
+        statsd.increment('one.past.the.cap', 1, err => setImmediate(() => {
           assert.ok(err, 'the send past the cap should fail');
           assert.strictEqual(err.code, constants.WRITE_QUEUE_FULL_CODE);
           // Observe the routing itself, not just that the code is listed in
@@ -544,7 +547,7 @@ describe('#transportBackpressure', () => {
           assert.ok(statsd.telemetry.bytesDroppedQueue > 0,
             'the refused bytes should land in the queue-drop byte counter');
           done();
-        });
+        }));
       });
     });
 
@@ -854,9 +857,10 @@ describe('#transportBackpressure', () => {
         assert.ok(!closeError, `close should not fail, got ${closeError && closeError.message}`);
         assert.ok(elapsed >= constants.FLUSH_TIMEOUT,
           `close should wait out the flush budget, returned after ${elapsed}ms`);
-        // The timeout is reported first. Closing the socket then fails the
-        // write that never connected, and that late failure is reported too.
-        assert.ok(reported.length > 0, 'giving up on the final flush should be reported');
+        // Closing the socket then fails the write that never connected, but
+        // that flush was already reported.
+        assert.strictEqual(reported.length, 1,
+          `giving up on the final flush should be reported once, saw ${reported.map(err => err.message)}`);
         assert.strictEqual(reported[0].code, constants.FLUSH_TIMEOUT_CODE);
         assert.strictEqual(reported[0].hotShotsCode, constants.FLUSH_TIMEOUT_CODE);
         done();

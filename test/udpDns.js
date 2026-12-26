@@ -866,7 +866,15 @@ describe('#udpDns', () => {
       // EINVAL and delivers nothing unless the family pin is applied.
       server = createServer(udpServerType, opts => {
         dns.lookup = (host, options, callback) => {
-          const family = options && typeof options === 'object' ? options.family : 0;
+          if (typeof options === 'function') {
+            callback = options;
+            options = {};
+          }
+          // Like the real dns.lookup, an IP literal resolves to itself.
+          if (net.isIP(host)) {
+            return callback(null, host, net.isIP(host));
+          }
+          const family = typeof options === 'object' ? options.family : options;
           if (family === 4) {
             return callback(null, '127.0.0.1', 4);
           }
@@ -952,17 +960,18 @@ describe('#udpDns', () => {
       }, 'client');
 
       statsd.send('first.metric', {}, firstError => {
-        assert.strictEqual(firstError.code, 'ENOTFOUND',
-          'the first failure should carry the resolver code');
-        // This second send lands inside the cooldown.
-        statsd.send('second.metric', {}, secondError => {
+        // This second send lands inside the cooldown. Asserted outside the send
+        // callbacks, which have their throws contained.
+        statsd.send('second.metric', {}, secondError => setImmediate(() => {
+          assert.strictEqual(firstError.code, 'ENOTFOUND',
+            'the first failure should carry the resolver code');
           assert.ok(secondError, 'a send during the cooldown should fail');
           assert.strictEqual(secondError.code, 'ENOTFOUND',
             `the cooldown rejection must keep the resolver code, saw ${secondError.code}`);
           assert.strictEqual(secondError.hotShotsCode, constants.DNS_COOLDOWN_CODE,
             `the cooldown marker should travel alongside, saw ${secondError.hotShotsCode}`);
           done();
-        });
+        }));
       });
     });
 
@@ -2085,11 +2094,8 @@ describe('#udpDns', () => {
       server = createServer(udpServerType, opts => {
         const statsd = createHotShotsClient(Object.assign(opts, {
           host: 'localhost'
-          // cacheDns intentionally left off - this is exactly the case
-          // isDnsSendBlocked's `args.cacheDns` guard exists to leave untouched.
-          // Without that guard, close() latching `cancelled` unconditionally
-          // would make a post-close send here look DNS-cancelled even though
-          // this client never queued anything behind a lookup at all.
+          // cacheDns intentionally left off. This client has no DNS queue for
+          // close() to shut, so a later send must fail as a closed socket.
         }), 'client');
 
         statsd.close(() => {
@@ -2125,10 +2131,8 @@ describe('#udpDns', () => {
         const statsd = createHotShotsClient(Object.assign(opts, {
           host: 'localhost',
           cacheDns: true
-          // Deliberately no errorHandler here: the post-close send below has no
-          // per-call callback either, so the only way to observe the error is a
-          // socket 'error' listener - which is exactly what part (c) of the fix
-          // must still deliver.
+          // Deliberately no errorHandler, and no callback on the post-close send
+          // below, so the failure must reach a socket 'error' listener.
         }), 'client');
 
         // Warm the cache with a real resolved address before closing.

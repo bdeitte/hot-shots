@@ -127,14 +127,7 @@ Parameters (specified as one object passed into hot-shots):
   * `maxRetryDelayMs`: Maximum delay in milliseconds between retry attempts (caps exponential backoff). Defaults to `1000`.
   * `backoffFactor`: Exponential backoff multiplier for retry delays. Defaults to `2`.
 
-  A retry still waiting out its backoff when `close()` runs is abandoned rather than sent
-  against a closing socket. Those sends fail with `HOTSHOTS_UDS_RETRY_CANCELLED`.
-
-  Sends waiting out a retry backoff are capped at 1000. `retries` caps the attempts for one
-  send, not how many sends are retrying at once, so a receiver stalled on `EAGAIN` would
-  otherwise hold every flush that arrived during the stall. Past the cap the oldest is
-  dropped, failing with `HOTSHOTS_UDS_RETRY_QUEUE_FULL` and, with `includeDatadogTelemetry`
-  enabled, counting as `packets_dropped_queue`.
+  At most 1000 sends can wait to retry at once. Past that the oldest is dropped. `close()` abandons any still waiting. See [NETWORKING.md](https://github.com/bdeitte/hot-shots/blob/main/NETWORKING.md#uds) for details.
 * `udpSocketOptions`: Used only when the protocol is `udp`. Specify the options passed into dgram.createSocket(). The socket type (`udp4` or `udp6`) is auto-detected based on the host: IPv6 addresses (e.g., `::1`) use `udp6`, IPv4 addresses use `udp4`, and hostnames default to `udp4`. You can override auto-detection by explicitly setting `type` (e.g., `{ type: 'udp6' }`).
 * `includeDatadogTelemetry`: Enable client-side telemetry to track metrics about the client itself. This helps diagnose high-throughput metric delivery issues. Telemetry metrics are prefixed with `datadog.dogstatsd.client.` and are not billed as custom metrics. `default: false`, except it defaults to `true` whenever Datadog mode is active (an explicit `datadog: true` or one of the Datadog signal env vars listed under the `datadog` option). An explicit value always wins. See [Client-Side Telemetry](#client-side-telemetry) for details.
 * `telemetryFlushInterval`: When telemetry is enabled, how often (in ms) to send telemetry metrics. `default: 10000`
@@ -383,7 +376,7 @@ If the optional callback is not given, an error is thrown in some cases and a co
 
 For broad error coverage, specify an `errorHandler` in your root client. It catches errors in socket setup, sending of messages, and closing of the socket.
 
-A metric sent from inside an `errorHandler` whose send fails is logged with `console.error` rather than passed back to the same `errorHandler`, unless that send has its own callback. A metric it sends on another client that has its own `errorHandler` is reported to that one. An `errorHandler` that sends a metric synchronously on every failure therefore cannot loop, whether the transport keeps failing or the client is closed. This also applies to a flush the handler causes, by calling `flush()` or filling the buffer. With buffering (the default for `uds`) or `aggregation`, a metric the handler sends usually goes out in a later flush instead. If that flush fails, `errorHandler` is called again, so it can be called on every flush while the transport is failing. A metric sent later, such as after an `await`, from a timer, or from the callback of a `flush()` or `close()`, is not recognized as coming from the handler, and its failure reaches `errorHandler` again. A handler that sends metrics this way must give those sends their own callback, or it can loop.
+An `errorHandler` can safely send a metric synchronously. If that send fails, the failure is logged with `console.error` rather than passed back to the same `errorHandler`, so it cannot loop. A metric sent later, such as after an `await` or from a timer, is not recognized as coming from the handler, so give it its own callback or it can loop. With buffering (the default for `uds`) or `aggregation`, a metric the handler sends usually goes out in a later flush, so `errorHandler` can be called on every flush while the transport is failing. See [NETWORKING.md](https://github.com/bdeitte/hot-shots/blob/main/NETWORKING.md#the-shared-pipeline) for details.
 
 In TypeScript, the error given to an `errorHandler` or a send callback is typed as `SendError`, an `Error` carrying the optional `code` and `hotShotsCode` properties, so both can be read without a cast.
 

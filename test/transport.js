@@ -6,8 +6,18 @@ const StatsD = require('../lib/statsd.js');
 
 describe('#transportExtended', () => {
   let dnsCount;
+  let originalAgentHost;
+
+  beforeEach(() => {
+    // It would redirect the clients built here without a host.
+    originalAgentHost = process.env.DD_AGENT_HOST;
+    delete process.env.DD_AGENT_HOST;
+  });
 
   afterEach(() => {
+    if (originalAgentHost !== undefined) {
+      process.env.DD_AGENT_HOST = originalAgentHost;
+    }
     // Restore here too, not only on the success path. A test that never gets
     // its data callback would otherwise leave dns.lookup patched for the rest
     // of the mocha process, corrupting every later test that counts lookups.
