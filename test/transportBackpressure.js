@@ -482,6 +482,37 @@ describe('#transportBackpressure', () => {
       setImmediate(sendUntilDrained);
     });
 
+    it('gives a new burst its own grace period once the stream has drained between metrics', done => {
+      const refused = [];
+      const stream = new Writable({
+        highWaterMark: 1,
+        write: (chunk, encoding, callback) => setImmediate(callback)
+      });
+      const client = createHotShotsClient({
+        protocol: 'stream',
+        stream: stream,
+        maxPendingWriteBytes: 1000,
+        errorHandler: err => refused.push(err.code || err.message)
+      }, 'client');
+
+      // The application writes to its own stream too, so hot-shots does not
+      // see the backlog drain.
+      stream.write('x'.repeat(2000));
+      client.increment('starts.the.grace.period');
+      stream.once('drain', () => {
+        // On a later turn, as the application's next burst would be.
+        setImmediate(() => {
+          passGracePeriod();
+          stream.write('x'.repeat(2000));
+          client.increment('in.a.new.burst');
+          client.close(() => {
+            assert.deepStrictEqual(refused, []);
+            done();
+          });
+        });
+      });
+    });
+
     it('reports a refused write as a queue drop, not a writer error', done => {
       const stream = new PassThrough();
       // Nothing reads from the stream, so writes accumulate in it.

@@ -168,7 +168,9 @@ flowchart TD
 The write cap exists because Node queues writes without limit while a socket is connecting
 or its peer is not keeping up. A socket that has stayed over maxPendingWriteBytes (default
 1 MiB, Infinity for no cap) for WRITE_QUEUE_GRACE_MS (1 s) refuses sends until its backlog is
-back under the cap (createWriteGate). Being over is not enough by itself: writableLength only
+back under the cap (createWriteGate). The backlog is checked on each send, and a 'drain'
+event also restarts the grace period, since an application can write to its own stream
+between sends. Being over is not enough by itself: writableLength only
 falls once Node has flushed a whole batch, so a burst to a healthy peer stays counted in full
 for a while. Memory is therefore bounded by the cap plus what the application writes in the
 grace period. A burst too big for its peer to take within the grace period has the sends after
@@ -210,11 +212,13 @@ the failed replacement. Three paths call it:
   its socket destroyed, and the uds transport when a first attempt fails without a retry.
   It runs for every client, with or without an errorHandler, and replaces the socket before
   the rest of a synchronous burst is sent. The failed send itself still fails.
-- handleCallback, for a failed send with a callback or errorHandler. When replaceSocketNow
-  already ran for the send, the rate limit makes this a no-op.
+- handleCallback, for a failed send with a callback or errorHandler.
 
 The rules:
 
+- Each path passes the socket that failed, and nothing happens if the client has already
+  moved off it. One failed send can be reported on more than one path, and a late report must
+  not replace a healthy socket.
 - ERR_SOCKET_DESTROYED is in tcpErrors(). A connection error inside the rate limit leaves
   the socket destroyed, and the first send past the limit replaces it.
 - A socket that Client._close has marked closeRequested is never replaced, so nothing opens
@@ -224,8 +228,7 @@ The rules:
   replacement. Counting failed attempts in the rate limit means a failing send inside the
   limit only fails, rather than trying again and producing two more reports.
 - A failure with no callback or errorHandler is emitted on the socket that made the send,
-  even if it was just replaced. The rate limit keeps that socket's own listener from
-  replacing it again.
+  even if it was just replaced.
 - A child on its parent's socket never adds a listener to it. It reads the socket through
   the socket getter, and protocolErrorHandler walks up to the client that owns the socket.
   The parent and all its children then move to the new socket together, rather than each

@@ -1814,6 +1814,33 @@ describe('#errorHandling', () => {
             });
           });
 
+          it('should keep the replacement when the failure that led to it is reported past the rate limit', (done) => {
+            withDestroyedSocket({
+              // eslint-disable-next-line no-empty-function
+              errorHandler() {}
+            }, () => {
+              statsd.increment('finds.destroyed');
+              const replacement = statsd.socket;
+              // As if the event loop were blocked before the deferred report.
+              Date.now = () => realDateNow() + 120000;
+              // Past the deferred failure report.
+              setTimeout(() => {
+                Date.now = realDateNow;
+                const current = statsd.socket;
+                ignoreErrors = true;
+                statsd.close(() => {
+                  statsd = null;
+                  try {
+                    assert.strictEqual(current, replacement, 'the healthy replacement should not be replaced');
+                    done();
+                  } catch (assertErr) {
+                    done(assertErr);
+                  }
+                });
+              }, 50);
+            });
+          });
+
           it('should send the rest of a burst on the replacement with no errorHandler or callback', (done) => {
             withDestroyedSocket({}, received => {
               const originalConsoleError = console.error;

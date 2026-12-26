@@ -161,6 +161,27 @@ describe('#enqueueCallback', () => {
     }, 20);
   });
 
+  it('delivers later send failures when loaded on a fake clock that is restored', done => {
+    const modulePath = require.resolve('../lib/deferredFailures');
+    const loaded = require.cache[modulePath];
+    const calledBack = [];
+    const clock = sinon.useFakeTimers();
+    let failLater;
+    try {
+      delete require.cache[modulePath];
+      failLater = require('../lib/deferredFailures').failLater; // eslint-disable-line global-require
+      failLater(() => calledBack.push('during'), () => new Error('during'));
+    } finally {
+      clock.restore();
+      require.cache[modulePath] = loaded;
+    }
+    failLater(() => calledBack.push('after'), () => new Error('after'));
+    setTimeout(() => {
+      assert.deepStrictEqual(calledBack, ['during', 'after']);
+      done();
+    }, 20);
+  });
+
   it('delivers a missing-socket failure on a later tick', done => {
     server = createServer('udp', opts => {
       const client = createHotShotsClient(opts, 'client');
