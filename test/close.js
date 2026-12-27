@@ -1400,19 +1400,27 @@ describe('#close', () => {
       });
     });
 
-    it('tcp: waits for the first one to finish closing the socket', done => {
-      server = createServer('tcp', opts => {
-        const client = createHotShotsClient(Object.assign(opts, { protocol: 'tcp', closingFlushInterval: 5 }), 'client');
-        let closed = false;
-        client.socket.on('close', () => { closed = true; });
-        client.close();
-        client.close(err => {
-          const closedByCallback = closed;
-          closeServerThen(() => {
-            assert.ok(!err, `saw ${err}`);
-            assert.strictEqual(closedByCallback, true, 'the callback should wait for the socket to close');
-          }, done);
-        });
+    // Not tested on tcp, where Node marks a socket closed as soon as it is
+    // destroyed. Its 'close' can come after the second callback, as on Windows.
+    it('stream: waits for a destroy the first one started', done => {
+      const stream = new Writable({
+        write(chunk, encoding, callback) {
+          callback();
+        },
+        destroy(_err, callback) {
+          setTimeout(callback, 50);
+        }
+      });
+      const client = createHotShotsClient({ protocol: 'stream', stream: stream, closingFlushInterval: 5 }, 'client');
+      client.close();
+      client.close(err => {
+        try {
+          assert.ok(!err, `saw ${err}`);
+          assert.strictEqual(stream.closed, true, 'the callback should wait for the stream to close');
+          done();
+        } catch (assertErr) {
+          done(assertErr);
+        }
       });
     });
   });
