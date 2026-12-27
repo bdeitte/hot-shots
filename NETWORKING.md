@@ -225,8 +225,9 @@ The rules:
   not replace a healthy socket.
 - ERR_SOCKET_DESTROYED is in tcpErrors(). A connection error inside the rate limit leaves
   the socket destroyed, and the first send past the limit replaces it.
-- A socket that Client._close has marked closeRequested is never replaced, so nothing opens
-  a socket that outlives close().
+- Nothing opens a socket that outlives close(). A socket that Client._close has marked
+  closeRequested is never replaced, and createMissingSocket creates none once the client or a
+  parent of it has closed.
 - An errorHandler that sends a metric on every report must not multiply the work.
   _replacingSocket keeps a send made from a report on the same stack from starting a second
   replacement. Counting failed attempts in the rate limit means a failing send inside the
@@ -335,13 +336,13 @@ sequenceDiagram
         Client->>Client: onFlushSettled(HOTSHOTS_DNS_CANCELLED if that<br/>settled the flush, else HOTSHOTS_FLUSH_TIMEOUT)
     end
 
-    Note over Client: CLOSE_CONTINUE_CODES are reported but do not abort<br/>the close. Any other flush error aborts it
+    Note over Client: a flush error never stops the close. CLOSE_REPORTED_CODES go to<br/>errorHandler or the console, any other to cb if there is one
     Client->>Client: wait for messagesInFlight → 0<br/>(closingFlushInterval * 11, ~550ms)
     Client->>Transport: cancelPendingSends
     Client->>Client: force messagesInFlight = 0 if still non-zero<br/>("could not clear out messages in flight")
     Client->>Transport: setImmediate → _close → socket.close()
     Transport-->>Client: 'close' (or isSocketClosed() → complete ourselves)
-    Client-->>App: cb()
+    Client-->>App: cb(), or cb(flush error)
 ```
 
 - The 5 s flush guard (boundFlushCallback) covers the two ways a transport can never call
@@ -351,8 +352,8 @@ sequenceDiagram
   nothing. A flush that fails after the guard stopped waiting is still reported to
   errorHandler or the console. The exception is a failure that close() caused by closing the
   socket (closeRequested), since that flush was already reported with HOTSHOTS_FLUSH_TIMEOUT.
-- A flush error outside CLOSE_CONTINUE_CODES aborts the close. _close() never runs and the
-  socket stays open, so a caller must not assume a closed socket on error.
+- The socket is closed even when the final flush fails, because the failed send may have
+  created or replaced it. The callback gets the flush error once the socket is closed.
 - DNS cancellation waits for the drain to end, so a send whose lookup resolves within the
   budget still goes out. Only the flush guard cancels earlier, since the flush is already
   stuck.
@@ -370,7 +371,7 @@ sequenceDiagram
 ## Error code reference
 
 Every HOTSHOTS_* code is on the error's hotShotsCode, which Client reads to pick the
-telemetry bucket and decide whether close() continues. It is on code too, except for the
+telemetry bucket and decide where close() reports a failed final flush. It is on code too, except for the
 two marked below, where code keeps the resolver's own code, such as ENOTFOUND.
 
 | Code | Transport | Meaning | Telemetry bucket |
@@ -390,10 +391,9 @@ two marked below, where code keeps the resolver's own code, such as ENOTFOUND.
 | EAGAIN / congestion | uds | receiver buffer full; retried before surfacing | writer |
 
 The seven queue-bucket codes are REFUSED_CODES. Everything else counts as a writer drop,
-including a failed DNS lookup. CLOSE_CONTINUE_CODES is REFUSED_CODES plus
-HOTSHOTS_FLUSH_TIMEOUT and HOTSHOTS_DNS_LOOKUP_FAILED, the final-flush errors that do not
-abort close(). HOTSHOTS_SOCKET_NOT_CREATED is in neither, so a final flush that finds no
-socket still aborts close().
+including a failed DNS lookup. CLOSE_REPORTED_CODES is REFUSED_CODES plus
+HOTSHOTS_FLUSH_TIMEOUT and HOTSHOTS_DNS_LOOKUP_FAILED, the final-flush errors that go to
+errorHandler or the console rather than to the close() callback.
 
 Every send failure reaches the callback or errorHandler wrapped in a new Error with the
 message prefix `Error sending hot-shots message:`, with the original code and hotShotsCode
