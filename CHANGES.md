@@ -9,7 +9,8 @@ CHANGELOG
 * [@bdeitte](https://github.com/bdeitte) Fix an `errorHandler` that sends a metric looping, or recursing until the stack ran out, when the buffer had no room for that metric. If such a metric overflows the buffer and that send fails, the failure is now logged rather than passed back to `errorHandler`
 * [@bdeitte](https://github.com/bdeitte) Log the failure of a multi-metric send, such as `increment(['a', 'b'])`, when there is no callback or `errorHandler`. It was previously dropped silently
 * [@bdeitte](https://github.com/bdeitte) Wait out `tcpGracefulRestartRateLimit` or `udsGracefulRestartRateLimit` after a failed attempt to re-create a `tcp` or `uds` socket too, rather than trying again on every send
-* [@bdeitte](https://github.com/bdeitte) A `tcp` or `uds` client closed without a socket no longer opens one for a later send
+* [@bdeitte](https://github.com/bdeitte) Re-create a broken `tcp` or `uds` socket after the system clock is set back, rather than waiting for the clock to catch up
+* [@bdeitte](https://github.com/bdeitte) A `tcp` or `uds` client closed without a socket, or a child sharing its socket, no longer opens one for a later send
 
 ## 19.0.0 (2026-12-19)
 

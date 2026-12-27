@@ -1491,6 +1491,50 @@ describe('#close', () => {
         });
       });
     });
+
+    it('tcp: create a socket for an open child that has its own rather than its closed parent\'s', done => {
+      const originalConnect = net.connect;
+      server = createServer('tcp', opts => {
+        let client;
+        let child;
+        net.connect = () => {
+          throw new Error('connect refused');
+        };
+        try {
+          client = createHotShotsClient(Object.assign(opts, {
+            protocol: 'tcp',
+            // eslint-disable-next-line no-empty-function
+            errorHandler() {}
+          }), 'client');
+          // The parent has no socket to share, so this child creates its own,
+          // which its own close() closes.
+          child = client.childClient();
+        } finally {
+          net.connect = originalConnect;
+        }
+        client.close(() => {
+          child.increment('from.child', () => {
+            const childSocket = child.socket;
+            let closed = false;
+            if (childSocket) {
+              childSocket.on('close', () => { closed = true; });
+            }
+            child.close(() => {
+              server.close(() => {
+                server = null;
+                try {
+                  assert.ok(childSocket, 'a send from the open child should create its socket');
+                  assert.strictEqual(closed, true, 'closing the child should close its socket');
+                  done();
+                } catch (assertErr) {
+                  done(assertErr);
+                }
+              });
+            });
+          });
+        });
+      });
+    });
   });
 
   describe('already-destroyed socket', () => {

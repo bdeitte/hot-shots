@@ -588,6 +588,19 @@ describe('#errorHandling', () => {
         done();
       });
     });
+
+    it('should create the socket on a send after the clock is set back', done => {
+      server = createServer('tcp', opts => {
+        clock = sinon.useFakeTimers({ now: 7200000, toFake: ['Date'] });
+        sendWithoutSocket(opts);
+        // The server can be reached again from here on.
+        clock.setSystemTime(3600000);
+        console.error = () => {}; // eslint-disable-line no-empty-function
+        statsd.increment('after.clock.change');
+        assert.ok(statsd.socket, 'the socket should be created without waiting for the clock to catch up');
+        done();
+      });
+    });
   });
 
   it('should log the failure of a multi-metric send with no callback or errorHandler', done => {
@@ -1474,6 +1487,25 @@ describe('#errorHandling', () => {
                   }
                 });
               }, 100);
+            });
+          });
+
+          it('should replace a socket created before the clock was set back', (done) => {
+            server = createServer('tcp', opts => {
+              statsd = createHotShotsClient(Object.assign(opts, {
+                protocol: 'tcp',
+                // eslint-disable-next-line no-empty-function
+                errorHandler() {}
+              }), 'client');
+              const failedSocket = statsd.socket;
+              failedSocket.createdAt = Date.now() + 3600000;
+              failedSocket.emit('error', internalError('ECONNRESET', 'reset'));
+              const current = statsd.socket;
+              statsd.close(() => {
+                statsd = null;
+                assert.notStrictEqual(current, failedSocket, 'the failed socket should be replaced');
+                done();
+              });
             });
           });
 
