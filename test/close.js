@@ -1313,6 +1313,39 @@ describe('#close', () => {
         });
       });
     });
+
+    it('tcp: do not create a socket for a client closed without one, or for its child', done => {
+      server = createServer('tcp', opts => {
+        const client = createHotShotsClient(Object.assign(opts, {
+          protocol: 'tcp',
+          // eslint-disable-next-line no-empty-function
+          errorHandler() {}
+        }), 'client');
+        const child = client.childClient();
+        client.socket.close();
+        client.socket = null;
+        client.close(() => {
+          child.increment('from.child', () => {
+            client.increment('from.client', () => {
+              const childSocket = child.socket;
+              const clientSocket = client.socket;
+              // Close anything opened above, and the server, before asserting.
+              [childSocket, clientSocket].filter(Boolean).forEach(socket => socket.close());
+              server.close(() => {
+                server = null;
+                try {
+                  assert.strictEqual(childSocket, null, 'a send from the child must not open a socket');
+                  assert.strictEqual(clientSocket, null, 'a send from the closed client must not open a socket');
+                  done();
+                } catch (assertErr) {
+                  done(assertErr);
+                }
+              });
+            });
+          });
+        });
+      });
+    });
   });
 
   describe('already-destroyed socket', () => {

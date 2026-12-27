@@ -4,6 +4,7 @@ const path = require('path');
 const helpers = require('./helpers/helpers.js');
 const { EventEmitter } = require('events');
 const net = require('net');
+const sinon = require('sinon');
 const { PassThrough } = require('stream');
 
 /**
@@ -42,8 +43,13 @@ describe('#errorHandling', () => {
   let server;
   let statsd;
   let ignoreErrors;
+  let clock;
 
   afterEach(done => {
+    if (clock) {
+      clock.restore();
+      clock = null;
+    }
     closeAll(server, statsd, ignoreErrors, () => {
       ignoreErrors = false;
       server = null;
@@ -1283,6 +1289,178 @@ describe('#errorHandling', () => {
             });
           });
 
+          /**
+           * Builds a tcp client whose socket was refused inside the restart
+           * rate limit, so it is left destroyed rather than replaced, then
+           * clears the rate limit and starts an agent on the same port.
+           * @param {Object} options - extra client options
+           * @param {Function} onReady - called with the agent's received text
+           *   getter once a send would find the destroyed socket
+           * @returns {void}
+           */
+          function withDestroyedSocket(options, onReady) {
+            // A port with nothing listening yet, so the first connect is refused.
+            const probe = net.createServer();
+            probe.listen(0, '127.0.0.1', () => {
+              const port = probe.address().port;
+              probe.close(() => {
+                statsd = createHotShotsClient(Object.assign({
+                  protocol: 'tcp',
+                  host: '127.0.0.1',
+                  port,
+                  // Long enough that the refusal always lands inside it.
+                  tcpGracefulRestartRateLimit: 60000
+                }, options), 'client');
+                const refusedSocket = statsd.socket;
+                // Removed after the refusal: with no errorHandler, a failed
+                // send is emitted on this socket as well.
+                const onRefused = () => {
+                  refusedSocket.removeListener('error', onRefused);
+                  setImmediate(() => {
+                    refusedSocket.createdAt = Date.now() - 120000;
+                    let received = '';
+                    server = net.createServer(sock => {
+                      sock.on('data', chunk => {
+                        received += chunk.toString();
+                      });
+                    });
+                    server.listen(port, '127.0.0.1', () => onReady(() => received));
+                  });
+                };
+                refusedSocket.on('error', onRefused);
+              });
+            });
+          }
+
+          it('should wait out the rate limit before retrying a failed socket replacement', (done) => {
+            let armed = false;
+            let calls = 0;
+            const handled = [];
+            withDestroyedSocket({
+              errorHandler(err) {
+                if (!armed) {
+                  return;
+                }
+                calls++;
+                handled.push(err.message);
+                // Bounded so the test ends even when the failures multiply.
+                if (calls < 200) {
+                  statsd.increment('from.handler');
+                }
+              }
+            }, () => {
+              const originalConnect = net.connect;
+              net.connect = () => {
+                throw new Error('connect refused');
+              };
+              armed = true;
+              statsd.increment('finds.destroyed');
+              // Long enough for many turns of deferred failures, each of which
+              // sends a metric on the destroyed socket.
+              setTimeout(() => {
+                net.connect = originalConnect;
+                armed = false;
+                ignoreErrors = true;
+                statsd.close(() => {
+                  statsd = null;
+                  try {
+                    const attempts = handled.filter(msg => msg.includes('Could not replace tcp connection'));
+                    assert.strictEqual(attempts.length, 1,
+                      `a failed replacement should not be retried inside the rate limit, saw ${attempts.length} attempts`);
+                    done();
+                  } catch (assertErr) {
+                    done(assertErr);
+                  }
+                });
+              }, 50);
+            });
+          });
+
+          it('should retry a failed socket replacement once the rate limit has passed', (done) => {
+            const handled = [];
+            withDestroyedSocket({ errorHandler: err => handled.push(err.message) }, getReceived => {
+              const sentOn = statsd.socket;
+              const originalConnect = net.connect;
+              // Only Date is faked, so sockets and the test's own timer run as usual.
+              clock = sinon.useFakeTimers({ now: Date.now(), toFake: ['Date'] });
+              net.connect = () => {
+                throw new Error('connect refused');
+              };
+              statsd.increment('replacement.fails');
+              net.connect = originalConnect;
+              statsd.increment('inside.limit');
+              const replacedInsideLimit = statsd.socket !== sentOn;
+              clock.tick(60001);
+              statsd.increment('past.limit');
+              const replacedPastLimit = statsd.socket !== sentOn;
+              statsd.increment('recovered');
+              setTimeout(() => {
+                clock.restore();
+                clock = null;
+                ignoreErrors = true;
+                const received = getReceived();
+                statsd.close(() => {
+                  statsd = null;
+                  try {
+                    assert.ok(handled.some(msg => msg.includes('Could not replace tcp connection')),
+                      `the first replacement should fail, saw ${JSON.stringify(handled)}`);
+                    assert.ok(!replacedInsideLimit, 'the socket should not be replaced inside the rate limit');
+                    assert.ok(replacedPastLimit, 'the socket should be replaced once the rate limit has passed');
+                    assert.ok(received.includes('recovered:'),
+                      `the agent should receive recovered, saw ${JSON.stringify(received)}`);
+                    done();
+                  } catch (assertErr) {
+                    done(assertErr);
+                  }
+                });
+              }, 100);
+            });
+          });
+
+          [true, false].forEach(hasErrorHandler => {
+            it(`should replace the socket once when one failed send is reported twice, ${hasErrorHandler ? 'with' : 'without'} an errorHandler`, (done) => {
+              server = createServer('tcp', opts => {
+                statsd = createHotShotsClient(Object.assign(opts, {
+                  protocol: 'tcp',
+                  // eslint-disable-next-line no-empty-function
+                  errorHandler: hasErrorHandler ? () => {} : undefined
+                }), 'client');
+                const failedSocket = statsd.socket;
+                const longAgo = Date.now() - 60000;
+                failedSocket.createdAt = longAgo;
+                let replacement = null;
+                const replacementErrors = [];
+                // As net does for a failed write: an 'error' event, then the
+                // write's own callback.
+                failedSocket.send = (buf, callback) => {
+                  const err = Object.assign(new Error('write ECONNRESET'), { code: 'ECONNRESET' });
+                  failedSocket.emit('error', err);
+                  replacement = statsd.socket;
+                  replacement.on('error', error => replacementErrors.push(error.message));
+                  // Past the rate limit, as if the event loop were blocked here.
+                  replacement.createdAt = longAgo;
+                  callback(err);
+                };
+                const originalConsoleError = console.error;
+                // eslint-disable-next-line no-empty-function
+                console.error = () => {};
+                statsd.increment('fails');
+                console.error = originalConsoleError;
+                const current = statsd.socket;
+                statsd.close(() => {
+                  statsd = null;
+                  if (current !== replacement) {
+                    replacement.close();
+                  }
+                  assert.notStrictEqual(replacement, failedSocket, 'the failed socket should be replaced');
+                  assert.strictEqual(current, replacement, 'the healthy replacement should not be replaced');
+                  assert.deepStrictEqual(replacementErrors, [], 'the failure belongs to the socket that made the send');
+                  done();
+                });
+              });
+            });
+          });
+
           it('should open one connection, not one per child, when children with an errorHandler send on a destroyed shared socket', (done) => {
             // A port with nothing listening yet, so the first connect is refused.
             const probe = net.createServer();
@@ -1725,6 +1903,45 @@ describe('#errorHandling', () => {
                   }, 5);
                 }, 5);
               }, 5);
+            });
+          });
+
+          it('should try a failed replacement once when errorHandler sends metrics that overflow the buffer', (done) => {
+            server = createServer('uds_broken', opts => {
+              const errors = [];
+              let armed = false;
+              const client = statsd = createHotShotsClient(Object.assign(opts, {
+                protocol: 'uds',
+                // Two of the handler's metrics do not fit.
+                maxBufferSize: 30,
+                bufferFlushInterval: 60000,
+                errorHandler(error) {
+                  // Capped so that a loop still ends.
+                  if (armed && errors.length < 50) {
+                    errors.push(error.message);
+                    client.increment('from.handler');
+                  }
+                }
+              }), 'client');
+              // The agent has gone: sends fail, and so does connecting again.
+              // Left that way for afterEach, since the server closes itself on a
+              // message, and closing it twice aborts the process.
+              const socket = client.socket;
+              socket.send = (buf, callback) => callback(internalError(badUDSConnectionCode(), 'agent gone'));
+              socket.createdAt = Date.now() - 60000;
+              client.path = '/nonexistent/hot-shots-test.sock';
+              const originalConsoleError = console.error;
+              // eslint-disable-next-line no-empty-function
+              console.error = () => {};
+              client.increment('app.one');
+              armed = true;
+              client.increment('app.metric.number.two');
+              armed = false;
+              console.error = originalConsoleError;
+              // The failed creation, the failed replacement and the failed send.
+              assert.strictEqual(errors.length, 3, `errorHandler should be called three times, saw ${errors.length}`);
+              assert.strictEqual(errors.filter(msg => msg.includes('Could not replace uds connection')).length, 1);
+              done();
             });
           });
 
