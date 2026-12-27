@@ -31,8 +31,8 @@ flowchart TD
     E -->|"mock client"| MB["mockBuffer.push"]
     E -->|"maxBufferSize === 0"| SM["sendMessage"]
     E -->|"maxBufferSize > 0"| Q["enqueue → bufferHolder.buffer<br/>callback fires synchronously ('queued')"]
-    Q -->|"buffer full"| FQ["flushQueue"]
-    Q -.->|"bufferFlushInterval timer"| FQ
+    Q -->|"buffer full:<br/>send the old payload"| SM
+    Q -.->|"bufferFlushInterval timer"| FQ["flushQueue"]
     FQ --> SM
     SM --> T["socket.send(buf, handleCallback)"]
     T --> UDP["udp"]

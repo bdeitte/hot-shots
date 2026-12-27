@@ -286,5 +286,35 @@ describe('#buffer', () => {
         done();
       });
     });
+
+    [
+      { name: 'when both fit', maxBufferSize: 45, expected: 'app.metric.number.two:1|c\nfrom.handler:1|c' },
+      // The handler's metric overflows in turn, sending app.metric.number.two.
+      { name: 'within maxBufferSize when both do not fit', maxBufferSize: 30, expected: 'from.handler:1|c' }
+    ].forEach(({ name, maxBufferSize, expected }) => {
+      it(`should keep a metric errorHandler sends while an overflow is flushed, ${name}`, () => {
+        let overflowing = false;
+        // With no socket at this path, the flush tries to create one and
+        // reports the failure on the stack of the send.
+        statsd = createHotShotsClient({
+          protocol: 'uds',
+          path: '/nonexistent/hot-shots-test.sock',
+          maxBufferSize: maxBufferSize,
+          bufferFlushInterval: 60000,
+          errorHandler: () => {
+            if (overflowing) {
+              overflowing = false;
+              statsd.increment('from.handler');
+            }
+          }
+        }, 'client');
+        statsd.increment('app.metric.number.one');
+        overflowing = true;
+        statsd.increment('app.metric.number.two');
+        assert.strictEqual(overflowing, false, 'errorHandler should have been called during the overflow');
+        assert.strictEqual(statsd.bufferHolder.buffer, expected);
+        assert.strictEqual(statsd.bufferHolder.length, Buffer.byteLength(expected));
+      });
+    });
   });
 });
