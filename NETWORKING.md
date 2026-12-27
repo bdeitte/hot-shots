@@ -353,7 +353,8 @@ sequenceDiagram
   errorHandler or the console. The exception is a failure that close() caused by closing the
   socket (closeRequested), since that flush was already reported with HOTSHOTS_FLUSH_TIMEOUT.
 - The socket is closed even when the final flush fails, because the failed send may have
-  created or replaced it. The callback gets the flush error once the socket is closed.
+  created or replaced it. The callback gets the flush error once the close has finished, and
+  a socket error before that goes to errorHandler or the console.
 - DNS cancellation waits for the drain to end, so a send whose lookup resolves within the
   budget still goes out. Only the flush guard cancels earlier, since the flush is already
   stuck.

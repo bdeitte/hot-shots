@@ -895,6 +895,72 @@ describe('#close', () => {
       });
     });
 
+    it('waits for the socket to close when it emits an error first', done => {
+      const handled = [];
+      const calls = [];
+      const stream = new Writable({
+        write(chunk, encoding, callback) {
+          callback();
+        },
+        destroy(_err, callback) {
+          setTimeout(() => stream.emit('error', new Error('boom while closing')), 20);
+          setTimeout(callback, 60);
+        }
+      });
+      const client = createHotShotsClient({
+        protocol: 'stream',
+        stream: stream,
+        closingFlushInterval: 5,
+        errorHandler: err => handled.push(err.message),
+      }, 'client');
+      client.flushQueue = cb => cb(new Error('boom from close-time flush'));
+
+      client.close(err => calls.push({ message: err && err.message, closed: stream.closed }));
+
+      setTimeout(() => {
+        try {
+          assert.deepStrictEqual(calls, [{ message: 'boom from close-time flush', closed: true }]);
+          assert.deepStrictEqual(handled, ['Error closing hot-shots socket: Error: boom while closing']);
+          done();
+        } catch (assertErr) {
+          done(assertErr);
+        }
+      }, 200);
+    });
+
+    it('gives a child\'s inherited errorHandler a socket error once after a failed flush', done => {
+      const handled = [];
+      const calls = [];
+      server = createServer('udp', opts => {
+        statsd = createHotShotsClient(Object.assign(opts, {
+          closingFlushInterval: 5,
+          errorHandler: err => handled.push(err.message),
+        }), 'client');
+        const realClose = statsd.socket.close;
+        statsd.socket.close = () => {
+          statsd.socket.close = realClose;
+          setTimeout(() => {
+            statsd.socket.emit('error', new Error('boom while closing'));
+            statsd.socket.close();
+          }, 20);
+        };
+        const child = statsd.childClient();
+        child.flushQueue = cb => cb(new Error('boom from close-time flush'));
+
+        child.close(err => calls.push(err && err.message));
+
+        setTimeout(() => {
+          try {
+            assert.deepStrictEqual(calls, ['boom from close-time flush']);
+            assert.deepStrictEqual(handled, ['boom while closing']);
+            done();
+          } catch (assertErr) {
+            done(assertErr);
+          }
+        }, 200);
+      });
+    });
+
     it('falls back to console.error when neither close callback nor errorHandler is set', done => {
       server = createServer('udp', opts => {
         consoleErrorStub = sinon.stub(console, 'error');
