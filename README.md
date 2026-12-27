@@ -393,6 +393,8 @@ Buffered mode (`maxBufferSize > 0`, the default for UDS):
 
 When the final flush fails, `close()` still closes the socket. Your callback then receives the flush error, or `errorHandler` or the console gets it when there is no callback. If closing the socket fails too, that second error goes to `errorHandler` or the console.
 
+Calling `close()` again, on the same client or on another sharing its socket, is safe. A socket that is already closed is not closed twice, and is not reported as an error.
+
 A final flush that `close()` stopped waiting on (code `HOTSHOTS_FLUSH_TIMEOUT`) goes to `errorHandler` or the console, the socket is still closed, and your callback fires with no error. If that flush fails later, before `close()` closes the socket, the failure is reported the same way. A failure that closing the socket causes is not reported again.
 
 On a `stream` built with `emitClose: false`, `close()` waits up to 5 seconds for a destroy that is still pending. Past that your callback receives an error, or `errorHandler` or the console gets it when there is no callback. A destroyed `stream` with no `closed` flag cannot tell whether its destroy has finished, so your callback fires without waiting, and an error from that destroy goes to `errorHandler` or the console.
