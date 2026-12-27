@@ -84,7 +84,7 @@ These hold for every transport and explain most of the non-obvious code.
 |---|---|
 | A send failure never calls back on the send's own stack frame (failLater) | A callback that sends a metric when a send fails would otherwise recurse until RangeError against an always-failing path. dgram and net errors already arrive on a later tick. Transport refusals, unix-dgram's synchronous callback, and sends Client refuses before reaching a transport all go through failLater |
 | Every queued send is called back exactly once | close() waits for messagesInFlight to reach 0, and a lost callback hangs it |
-| A user callback that throws never escapes a fan-out (invokeCallback) | It would abandon the rest of the batch, or the close itself |
+| A user callback that throws never escapes a fan-out (invokeCallback) | It would be an uncaught exception, or abandon the rest of a batch or the close itself |
 | Every queue hot-shots keeps is capped | A gone peer would otherwise grow it without bound. See the Queue cap row in [Transport comparison](#transport-comparison). The exception is udp with a hostname and no cacheDns, where Node holds each send until its own lookup finishes, so a stalled resolver has no cap |
 | Every socket-backed transport attaches a default 'error' listener | An 'error' emit with no listener crashes the process |
 | Telemetry splits drops by cause | REFUSED_CODES, where the client gave up on the send itself, count as bytes_dropped_queue / packets_dropped_queue. Every other failure counts as the _writer pair |

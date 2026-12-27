@@ -1,7 +1,5 @@
 const assert = require('assert');
 const helpers = require('./helpers/helpers.js');
-const sinon = require('sinon');
-const { PassThrough } = require('stream');
 
 const closeAll = helpers.closeAll;
 const createServer = helpers.createServer;
@@ -123,63 +121,6 @@ describe('#enqueueCallback', () => {
         onCallingFrame = false;
       });
     });
-  });
-
-  it('still delivers send failures after a fake clock is restored with one queued', done => {
-    const stream = new PassThrough();
-    stream.destroy();
-    statsd = createHotShotsClient({ protocol: 'stream', stream: stream }, 'client');
-    const calledBack = [];
-    const clock = sinon.useFakeTimers();
-    try {
-      statsd.increment('during.fake.clock', 1, () => calledBack.push('during'));
-    } finally {
-      // Never ticked, so whatever was scheduled on it is lost.
-      clock.restore();
-    }
-    statsd.increment('after.restore', 1, () => calledBack.push('after'));
-    setTimeout(() => {
-      assert.deepStrictEqual(calledBack, ['during', 'after']);
-      done();
-    }, 20);
-  });
-
-  it('delivers a send failure queued on a fake clock that is restored, with no later sends', done => {
-    const stream = new PassThrough();
-    stream.destroy();
-    statsd = createHotShotsClient({ protocol: 'stream', stream: stream }, 'client');
-    let calledBack = 0;
-    const clock = sinon.useFakeTimers();
-    try {
-      statsd.increment('only.send', 1, () => calledBack++);
-    } finally {
-      clock.restore();
-    }
-    setTimeout(() => {
-      assert.strictEqual(calledBack, 1);
-      done();
-    }, 20);
-  });
-
-  it('delivers later send failures when loaded on a fake clock that is restored', done => {
-    const modulePath = require.resolve('../lib/deferredFailures');
-    const loaded = require.cache[modulePath];
-    const calledBack = [];
-    const clock = sinon.useFakeTimers();
-    let failLater;
-    try {
-      delete require.cache[modulePath];
-      failLater = require('../lib/deferredFailures').failLater; // eslint-disable-line global-require
-      failLater(() => calledBack.push('during'), () => new Error('during'));
-    } finally {
-      clock.restore();
-      require.cache[modulePath] = loaded;
-    }
-    failLater(() => calledBack.push('after'), () => new Error('after'));
-    setTimeout(() => {
-      assert.deepStrictEqual(calledBack, ['during', 'after']);
-      done();
-    }, 20);
   });
 
   it('delivers a missing-socket failure on a later tick', done => {

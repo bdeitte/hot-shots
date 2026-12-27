@@ -890,7 +890,7 @@ describe('#transportBackpressure', () => {
 
       // With nothing read from the stream by the end of the grace period, the
       // second burst is refused. The refusal path increments messagesInFlight in
-      // sendMessage and decrements it only when failLater's deferred batch runs,
+      // sendMessage and decrements it only when failLater's deferred callback runs,
       // which is where a drift would live.
       setImmediate(() => {
         passGracePeriod();
