@@ -528,6 +528,66 @@ describe('#errorHandling', () => {
         done();
       });
     });
+
+    [
+      { protocol: 'tcp', limitOption: 'tcpGracefulRestartRateLimit' },
+      { protocol: 'uds', limitOption: 'udsGracefulRestartRateLimit' }
+    ].forEach(({ protocol, limitOption }) => {
+      it(`should wait out the rate limit between failed attempts to create a ${protocol} socket`, done => {
+        clock = sinon.useFakeTimers({ toFake: ['Date'] });
+        let seen = [];
+        net.connect = () => {
+          throw new Error('connect refused');
+        };
+        const client = createHotShotsClient({
+          protocol: protocol,
+          path: '/nonexistent/hot-shots-test.sock',
+          [limitOption]: 4000,
+          maxBufferSize: 0,
+          errorHandler: err => seen.push(err.message)
+        }, 'client');
+        // Drops the failure of the attempt made by the constructor.
+        seen = [];
+        const attempts = [];
+        /**
+         * Sends five metrics, then notes how many attempts have failed so far.
+         * @returns {void}
+         */
+        const sendFive = () => {
+          for (let i = 0; i < 5; i++) {
+            client.increment('no.socket');
+          }
+          attempts.push(seen.filter(msg => !msg.includes('Socket not created properly')).length);
+        };
+        sendFive();
+        clock.tick(3999);
+        sendFive();
+        clock.tick(1);
+        sendFive();
+        const failedSends = seen.filter(msg => msg.includes('Socket not created properly')).length;
+        client.close(() => {
+          assert.deepStrictEqual(attempts, [1, 1, 2], 'there should be one attempt per rate limit');
+          assert.strictEqual(failedSends, 15, 'every failed send should still be reported');
+          done();
+        });
+      });
+    });
+
+    it('should create the socket on a send after the rate limit has passed', done => {
+      server = createServer('tcp', opts => {
+        clock = sinon.useFakeTimers({ toFake: ['Date'] });
+        sendWithoutSocket(opts);
+        // The server can be reached again from here on.
+        console.error = () => {}; // eslint-disable-line no-empty-function
+        statsd.increment('inside.limit');
+        const insideLimit = statsd.socket;
+        clock.tick(1000);
+        statsd.increment('after.limit');
+        assert.strictEqual(insideLimit, null, 'the socket should not be created inside the rate limit');
+        assert.ok(statsd.socket, 'the socket should be created once the rate limit has passed');
+        done();
+      });
+    });
   });
 
   it('should log the failure of a multi-metric send with no callback or errorHandler', done => {
