@@ -1,6 +1,10 @@
 CHANGELOG
 =========
 
+## Unreleased
+
+* [@bdeitte](https://github.com/bdeitte) Keep a metric sent from a `flush()` callback when nothing was buffered, or from `errorHandler` while a full buffer is being flushed. Both were previously lost
+
 ## 19.0.0 (2026-12-19)
 
 * [@bdeitte](https://github.com/bdeitte) BREAKING: Support assigning or clearing `errorHandler` after construction. Socket errors, telemetry errors and child clients follow the change, and a child client without its own `errorHandler` now uses its parent's current handler instead of a copy taken at creation

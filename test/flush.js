@@ -54,6 +54,24 @@ describe('#flush', () => {
           });
         });
       });
+
+      it('should keep a metric sent from the callback of a flush with nothing buffered', done => {
+        server = createServer(serverType, opts => {
+          statsd = createHotShotsClient(Object.assign(opts, {
+            maxBufferSize: 8192,
+            bufferFlushInterval: 60000,
+          }), clientType);
+          // Nothing is buffered, so the flush calls back on its own stack.
+          statsd.flush(() => {
+            statsd.increment('from.flush.callback');
+            setImmediate(() => statsd.flush());
+          });
+        });
+        server.on('metrics', metrics => {
+          assert.strictEqual(metrics, `from.flush.callback:1|c${metricsEnd}`);
+          done();
+        });
+      });
     });
   });
 
@@ -213,7 +231,7 @@ describe('#flush', () => {
   describe('a transport that never completes the send', () => {
     /**
      * Builds a udp client whose sends never call back, as a tcp connect that
-     * never completes would leave them.
+     * never completes or a cold DNS lookup that never resolves would leave them.
      * @param {Object} opts - the server options plus any client options
      * @returns {void}
      */
