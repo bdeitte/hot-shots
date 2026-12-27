@@ -3,6 +3,7 @@ CHANGELOG
 
 ## Unreleased
 
+* [@bdeitte](https://github.com/bdeitte) Close the socket even when the final flush in `close()` fails. The `close()` callback still gets the flush error, now after the socket is closed. Previously the socket stayed open, including one the failed flush had just opened
 * [@bdeitte](https://github.com/bdeitte) Keep a metric sent from a `flush()` callback when nothing was buffered, or from `errorHandler` while a full buffer is being flushed. Both were previously lost
 * [@bdeitte](https://github.com/bdeitte) Log the failure of a multi-metric send, such as `increment(['a', 'b'])`, when there is no callback or `errorHandler`. It was previously dropped silently
 

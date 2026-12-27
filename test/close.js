@@ -872,6 +872,95 @@ describe('#close', () => {
       });
     });
 
+    it('gives the close callback the flush error and errorHandler a socket close error after it', done => {
+      const handled = [];
+      server = createServer('udp', opts => {
+        statsd = createHotShotsClient(Object.assign(opts, {
+          maxBufferSize: 1024,
+          errorHandler: err => handled.push(err.message),
+        }), 'client');
+
+        const realFlushQueue = statsd.flushQueue;
+        statsd.flushQueue = cb => cb(new Error('boom from close-time flush'));
+        const realClose = statsd.socket.close;
+        statsd.socket.close = () => { throw new Error('boom from socket close'); };
+
+        statsd.close(err => {
+          statsd.flushQueue = realFlushQueue;
+          statsd.socket.close = realClose;
+          assert.strictEqual(err.message, 'boom from close-time flush');
+          assert.deepStrictEqual(handled, ['Error closing hot-shots socket: Error: boom from socket close']);
+          done();
+        });
+      });
+    });
+
+    it('waits for the socket to close when it emits an error first', done => {
+      const handled = [];
+      const calls = [];
+      const stream = new Writable({
+        write(chunk, encoding, callback) {
+          callback();
+        },
+        destroy(_err, callback) {
+          setTimeout(() => stream.emit('error', new Error('boom while closing')), 20);
+          setTimeout(callback, 60);
+        }
+      });
+      const client = createHotShotsClient({
+        protocol: 'stream',
+        stream: stream,
+        closingFlushInterval: 5,
+        errorHandler: err => handled.push(err.message),
+      }, 'client');
+      client.flushQueue = cb => cb(new Error('boom from close-time flush'));
+
+      client.close(err => calls.push({ message: err && err.message, closed: stream.closed }));
+
+      setTimeout(() => {
+        try {
+          assert.deepStrictEqual(calls, [{ message: 'boom from close-time flush', closed: true }]);
+          assert.deepStrictEqual(handled, ['Error closing hot-shots socket: Error: boom while closing']);
+          done();
+        } catch (assertErr) {
+          done(assertErr);
+        }
+      }, 200);
+    });
+
+    it('gives a child\'s inherited errorHandler a socket error once after a failed flush', done => {
+      const handled = [];
+      const calls = [];
+      server = createServer('udp', opts => {
+        statsd = createHotShotsClient(Object.assign(opts, {
+          closingFlushInterval: 5,
+          errorHandler: err => handled.push(err.message),
+        }), 'client');
+        const realClose = statsd.socket.close;
+        statsd.socket.close = () => {
+          statsd.socket.close = realClose;
+          setTimeout(() => {
+            statsd.socket.emit('error', new Error('boom while closing'));
+            statsd.socket.close();
+          }, 20);
+        };
+        const child = statsd.childClient();
+        child.flushQueue = cb => cb(new Error('boom from close-time flush'));
+
+        child.close(err => calls.push(err && err.message));
+
+        setTimeout(() => {
+          try {
+            assert.deepStrictEqual(calls, ['boom from close-time flush']);
+            assert.deepStrictEqual(handled, ['boom while closing']);
+            done();
+          } catch (assertErr) {
+            done(assertErr);
+          }
+        }, 200);
+      });
+    });
+
     it('falls back to console.error when neither close callback nor errorHandler is set', done => {
       server = createServer('udp', opts => {
         consoleErrorStub = sinon.stub(console, 'error');
@@ -929,6 +1018,63 @@ describe('#close', () => {
           done();
         }, 50);
       });
+    });
+  });
+
+  describe('a final flush that fails and opens a socket', () => {
+    /**
+     * Closes a tcp client whose final flush fails, and checks that the socket
+     * the failed send opened is closed too.
+     * @param {Function} breakSocket - given the client, makes its next send fail
+     * @param {string} expectedCode - the code expected on the close callback's error
+     * @param {Function} done - the mocha callback
+     * @returns {void}
+     */
+    const closesSocketOpenedByFlush = (breakSocket, expectedCode, done) => {
+      server = createServer('tcp', opts => {
+        const client = createHotShotsClient(Object.assign(opts, {
+          protocol: 'tcp',
+          maxBufferSize: 1000,
+          bufferFlushInterval: 60000,
+          // eslint-disable-next-line no-empty-function
+          errorHandler() {}
+        }), 'client');
+        const originalSocket = client.socket;
+        breakSocket(client);
+        client.increment('buffered');
+        client.close(err => {
+          const openedSocket = client.socket;
+          const wasClosed = openedSocket.isSocketClosed();
+          // Close anything left open, and the server, before asserting.
+          openedSocket.close();
+          server.close(() => {
+            server = null;
+            try {
+              assert.notStrictEqual(openedSocket, originalSocket, 'the failed flush should have opened a socket');
+              assert.strictEqual(wasClosed, true, 'close must close the socket the flush opened');
+              assert.strictEqual(err && err.code, expectedCode);
+              done();
+            } catch (assertErr) {
+              done(assertErr);
+            }
+          });
+        });
+      });
+    };
+
+    it('tcp: closes the socket created because there was none', done => {
+      closesSocketOpenedByFlush(client => {
+        client.socket.close();
+        client.socket = null;
+      }, undefined, done);
+    });
+
+    it('tcp: closes the replacement for a destroyed socket', done => {
+      closesSocketOpenedByFlush(client => {
+        client.socket.close();
+        // Old enough to clear the graceful-restart rate limit.
+        client.socket.createdAt = Date.now() - 60000;
+      }, 'ERR_SOCKET_DESTROYED', done);
     });
   });
 
