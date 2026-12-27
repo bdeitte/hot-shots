@@ -4,6 +4,7 @@ CHANGELOG
 ## Unreleased
 
 * [@bdeitte](https://github.com/bdeitte) Keep a metric sent from a `flush()` callback when nothing was buffered, or from `errorHandler` while a full buffer is being flushed. Both were previously lost
+* [@bdeitte](https://github.com/bdeitte) Log the failure of a multi-metric send, such as `increment(['a', 'b'])`, when there is no callback or `errorHandler`. It was previously dropped silently
 
 ## 19.0.0 (2026-12-19)
 
