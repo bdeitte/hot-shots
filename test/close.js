@@ -1466,6 +1466,83 @@ describe('#close', () => {
         });
       });
     });
+
+    it('tcp: do not create a socket for a client closed without one, or for its child', done => {
+      server = createServer('tcp', opts => {
+        const client = createHotShotsClient(Object.assign(opts, {
+          protocol: 'tcp',
+          // eslint-disable-next-line no-empty-function
+          errorHandler() {}
+        }), 'client');
+        const child = client.childClient();
+        client.socket.close();
+        client.socket = null;
+        client.close(() => {
+          child.increment('from.child', () => {
+            client.increment('from.client', () => {
+              const childSocket = child.socket;
+              const clientSocket = client.socket;
+              // Close anything opened above, and the server, before asserting.
+              [childSocket, clientSocket].filter(Boolean).forEach(socket => socket.close());
+              server.close(() => {
+                server = null;
+                try {
+                  assert.strictEqual(childSocket, null, 'a send from the child must not open a socket');
+                  assert.strictEqual(clientSocket, null, 'a send from the closed client must not open a socket');
+                  done();
+                } catch (assertErr) {
+                  done(assertErr);
+                }
+              });
+            });
+          });
+        });
+      });
+    });
+
+    it('tcp: create a socket for an open child that has its own rather than its closed parent\'s', done => {
+      const originalConnect = net.connect;
+      server = createServer('tcp', opts => {
+        let client;
+        let child;
+        net.connect = () => {
+          throw new Error('connect refused');
+        };
+        try {
+          client = createHotShotsClient(Object.assign(opts, {
+            protocol: 'tcp',
+            // eslint-disable-next-line no-empty-function
+            errorHandler() {}
+          }), 'client');
+          // The parent has no socket to share, so this child creates its own,
+          // which its own close() closes.
+          child = client.childClient();
+        } finally {
+          net.connect = originalConnect;
+        }
+        client.close(() => {
+          child.increment('from.child', () => {
+            const childSocket = child.socket;
+            let closed = false;
+            if (childSocket) {
+              childSocket.on('close', () => { closed = true; });
+            }
+            child.close(() => {
+              server.close(() => {
+                server = null;
+                try {
+                  assert.ok(childSocket, 'a send from the open child should create its socket');
+                  assert.strictEqual(closed, true, 'closing the child should close its socket');
+                  done();
+                } catch (assertErr) {
+                  done(assertErr);
+                }
+              });
+            });
+          });
+        });
+      });
+    });
   });
 
   describe('already-destroyed socket', () => {

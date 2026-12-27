@@ -369,9 +369,10 @@ describe('#buffer', () => {
       });
 
       it('should not recurse when an overflow is sent with a socket that cannot be created', () => {
-        // The failed creation and the failed send are each reported, and the
-        // metric sent from the second report tries the creation once more.
-        assertOverflowEnds({ protocol: 'uds', path: '/nonexistent/hot-shots-test.sock' }, 3);
+        // The failed creation and the failed send are each reported. What the
+        // handler sends is inside the restart rate limit, so it does not try
+        // the creation again.
+        assertOverflowEnds({ protocol: 'uds', path: '/nonexistent/hot-shots-test.sock' }, 2);
       });
 
       it('should not recurse when a socket error listener sends a metric', () => {
