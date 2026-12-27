@@ -1,4 +1,5 @@
 const assert = require('assert');
+const dns = require('dns');
 const helpers = require('./helpers/helpers.js');
 const sinon = require('sinon');
 const { PassThrough } = require('stream');
@@ -323,6 +324,7 @@ describe('#buffer', () => {
 
       afterEach(() => {
         console.error = originalConsoleError;
+        sinon.restore();
       });
 
       /**
@@ -370,6 +372,72 @@ describe('#buffer', () => {
         // The failed creation and the failed send are each reported, and the
         // metric sent from the second report tries the creation once more.
         assertOverflowEnds({ protocol: 'uds', path: '/nonexistent/hot-shots-test.sock' }, 3);
+      });
+
+      it('should not recurse when a socket error listener sends a metric', () => {
+        const stream = new PassThrough();
+        stream.destroy();
+        statsd = createHotShotsClient({
+          protocol: 'stream',
+          stream: stream,
+          maxBufferSize: 30,
+          bufferFlushInterval: 60000
+        }, 'client');
+        let calls = 0;
+        statsd.socket.on('error', () => {
+          // Capped so that a loop still ends.
+          if (calls < 50) {
+            calls++;
+            statsd.increment('from.listener');
+          }
+        });
+        statsd.increment('app.one');
+        // eslint-disable-next-line no-empty-function
+        console.error = () => {};
+        statsd.increment('app.metric.number.two');
+        console.error = originalConsoleError;
+        const buffered = statsd.bufferHolder.buffer;
+        assert.strictEqual(calls, 1, `the listener should be called once, saw ${calls}`);
+        assert.strictEqual(buffered, 'from.listener:1|c');
+      });
+
+      it('should not keep sending when an overflow fails on a later tick', done => {
+        const lookupError = Object.assign(new Error('getaddrinfo ENOTFOUND agent.invalid'), { code: 'ENOTFOUND' });
+        sinon.stub(dns, 'lookup').callsFake((...args) => setImmediate(() => args[args.length - 1](lookupError)));
+        const logged = [];
+        let calls = 0;
+        const client = createHotShotsClient({
+          host: 'agent.invalid',
+          maxBufferSize: 30,
+          bufferFlushInterval: 60000,
+          errorHandler: () => {
+            // Capped so that a loop still ends.
+            if (calls < 50) {
+              calls++;
+              client.increment('from.handler');
+            }
+          }
+        }, 'client');
+        console.error = msg => logged.push(String(msg));
+        client.increment('app.one');
+        client.increment('app.metric.number.two');
+        setTimeout(() => {
+          const callsForFirst = calls;
+          const loggedForFirst = logged.length;
+          // An overflow the application causes is still reported.
+          client.increment('app.metric.number.three');
+          setTimeout(() => {
+            const callsForSecond = calls - callsForFirst;
+            client.close(() => {
+              console.error = originalConsoleError;
+              assert.strictEqual(callsForFirst, 1, `errorHandler should be called once, saw ${callsForFirst}`);
+              assert.strictEqual(loggedForFirst, 1, `the handler's overflow should be logged, saw ${JSON.stringify(logged)}`);
+              assert.ok(logged[0].includes('ENOTFOUND'), logged[0]);
+              assert.strictEqual(callsForSecond, 1, `a later overflow should be reported once, saw ${callsForSecond}`);
+              done();
+            });
+          }, 50);
+        }, 50);
       });
     });
   });

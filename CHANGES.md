@@ -5,7 +5,7 @@ CHANGELOG
 
 * [@bdeitte](https://github.com/bdeitte) Close the socket even when the final flush in `close()` fails. The `close()` callback still gets the flush error, now after the socket is closed. Previously the socket stayed open, including one the failed flush had just opened
 * [@bdeitte](https://github.com/bdeitte) Keep a metric sent from a `flush()` callback when nothing was buffered, or from `errorHandler` while a full buffer is being flushed. Both were previously lost
-* [@bdeitte](https://github.com/bdeitte) Fix an `errorHandler` that sends a metric recursing until the stack ran out, or never finishing on a `uds` client with no socket, when `maxBufferSize` was too small to hold two of those metrics
+* [@bdeitte](https://github.com/bdeitte) Fix an `errorHandler` that sends a metric looping, or recursing until the stack ran out, when `maxBufferSize` was too small to hold two of those metrics. If such a metric overflows the buffer and that send fails, the failure is now logged rather than passed back to `errorHandler`
 * [@bdeitte](https://github.com/bdeitte) Log the failure of a multi-metric send, such as `increment(['a', 'b'])`, when there is no callback or `errorHandler`. It was previously dropped silently
 
 ## 19.0.0 (2026-12-19)
