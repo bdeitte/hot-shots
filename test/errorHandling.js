@@ -4,6 +4,7 @@ const path = require('path');
 const helpers = require('./helpers/helpers.js');
 const { EventEmitter } = require('events');
 const net = require('net');
+const { PassThrough } = require('stream');
 
 /**
  * Create an internal error with a code and message.
@@ -521,6 +522,48 @@ describe('#errorHandling', () => {
         done();
       });
     });
+  });
+
+  it('should log the failure of a multi-metric send with no callback or errorHandler', done => {
+    const stream = new PassThrough();
+    stream.destroy();
+    const client = createHotShotsClient({ protocol: 'stream', stream: stream }, 'client');
+    const originalConsoleError = console.error;
+    const logged = [];
+    console.error = msg => logged.push(String(msg));
+    client.increment(['one', 'two']);
+    setTimeout(() => {
+      console.error = originalConsoleError;
+      client.close(() => {
+        assert.strictEqual(logged.length, 2, `each failed metric should be logged, saw ${JSON.stringify(logged)}`);
+        logged.forEach(msg => assert.ok(msg.includes('Stream is destroyed'), msg));
+        done();
+      });
+    }, 20);
+  });
+
+  it('should log every metric of a multi-metric send rather than throw when dnsError is set', done => {
+    const client = createHotShotsClient({ host: '127.0.0.1', port: 8125 }, 'client');
+    const originalConsoleError = console.error;
+    const logged = [];
+    client.dnsError = new Error('dns boom');
+    console.error = msg => logged.push(String(msg));
+    let thrown = null;
+    try {
+      client.increment(['one', 'two']);
+    } catch (err) {
+      thrown = err;
+    }
+    setTimeout(() => {
+      console.error = originalConsoleError;
+      client.dnsError = null;
+      client.close(() => {
+        assert.strictEqual(thrown, null, `the send should not throw, threw ${thrown}`);
+        assert.strictEqual(logged.length, 2, `each failed metric should be logged, saw ${JSON.stringify(logged)}`);
+        logged.forEach(msg => assert.ok(msg.includes('dns boom'), msg));
+        done();
+      });
+    }, 20);
   });
 
   it('should fall back to the parent errorHandler on a child\'s own socket once the child clears its own', done => {

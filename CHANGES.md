@@ -1,6 +1,14 @@
 CHANGELOG
 =========
 
+## Unreleased
+
+* [@bdeitte](https://github.com/bdeitte) Close the socket even when the final flush in `close()` fails. The `close()` callback still gets the flush error, now after the socket is closed. Previously the socket stayed open, including one the failed flush had just opened
+* [@bdeitte](https://github.com/bdeitte) Fix a second `close()` on the same `uds` socket aborting the process, including closing both a child and its parent. On `udp` it no longer gives an error
+* [@bdeitte](https://github.com/bdeitte) Keep a metric sent from a `flush()` callback when nothing was buffered, or from `errorHandler` while a full buffer is being flushed. Both were previously lost
+* [@bdeitte](https://github.com/bdeitte) Fix an `errorHandler` that sends a metric looping, or recursing until the stack ran out, when the buffer had no room for that metric. If such a metric overflows the buffer and that send fails, the failure is now logged rather than passed back to `errorHandler`
+* [@bdeitte](https://github.com/bdeitte) Log the failure of a multi-metric send, such as `increment(['a', 'b'])`, when there is no callback or `errorHandler`. It was previously dropped silently
+
 ## 19.0.0 (2026-12-19)
 
 * [@bdeitte](https://github.com/bdeitte) BREAKING: Support assigning or clearing `errorHandler` after construction. Socket errors, telemetry errors and child clients follow the change, and a child client without its own `errorHandler` now uses its parent's current handler instead of a copy taken at creation
