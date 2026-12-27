@@ -1,6 +1,7 @@
 const assert = require('assert');
 const helpers = require('./helpers/helpers.js');
 const sinon = require('sinon');
+const { PassThrough } = require('stream');
 
 const closeAll = helpers.closeAll;
 const testTypes = helpers.testTypes;
@@ -314,6 +315,61 @@ describe('#buffer', () => {
         assert.strictEqual(overflowing, false, 'errorHandler should have been called during the overflow');
         assert.strictEqual(statsd.bufferHolder.buffer, expected);
         assert.strictEqual(statsd.bufferHolder.length, Buffer.byteLength(expected));
+      });
+    });
+
+    describe('an errorHandler that sends a metric on every failure', () => {
+      const originalConsoleError = console.error;
+
+      afterEach(() => {
+        console.error = originalConsoleError;
+      });
+
+      /**
+       * Overflows the buffer of a client whose sends fail before they return
+       * and whose errorHandler sends a metric each time. Two of that metric do
+       * not fit in the buffer, so each one the handler sends overflows it again.
+       * @param {Object} opts - client options that make every send fail
+       * @param {number} expectedCalls - how often errorHandler should be called
+       * @returns {void}
+       */
+      const assertOverflowEnds = (opts, expectedCalls) => {
+        const logged = [];
+        let calls = 0;
+        let overflowing = false;
+        statsd = createHotShotsClient(Object.assign({
+          maxBufferSize: 30,
+          bufferFlushInterval: 60000,
+          errorHandler: () => {
+            // Capped so that a loop still ends.
+            if (overflowing && calls < 50) {
+              calls++;
+              statsd.increment('from.handler');
+            }
+          }
+        }, opts), 'client');
+        statsd.increment('app.one');
+        overflowing = true;
+        console.error = msg => logged.push(String(msg));
+        statsd.increment('app.metric.number.two');
+        console.error = originalConsoleError;
+        overflowing = false;
+        assert.strictEqual(calls, expectedCalls, `errorHandler should be called ${expectedCalls} times, saw ${calls}`);
+        assert.strictEqual(statsd.bufferHolder.buffer, 'from.handler:1|c');
+        assert.ok(logged.length > 0 && logged.every(msg => msg.startsWith('Error: ')),
+          `the failure of what the handler overflowed should be logged, saw ${JSON.stringify(logged)}`);
+      };
+
+      it('should not recurse when an overflow is sent on a destroyed stream', () => {
+        const stream = new PassThrough();
+        stream.destroy();
+        assertOverflowEnds({ protocol: 'stream', stream: stream }, 1);
+      });
+
+      it('should not recurse when an overflow is sent with a socket that cannot be created', () => {
+        // The failed creation and the failed send are each reported, and the
+        // metric sent from the second report tries the creation once more.
+        assertOverflowEnds({ protocol: 'uds', path: '/nonexistent/hot-shots-test.sock' }, 3);
       });
     });
   });
