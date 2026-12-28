@@ -1,9 +1,32 @@
 const assert = require('assert');
+const dnsCounter = require('./helpers/dnsCounter.js');
 const net = require('net');
 const { Writable } = require('stream');
 const StatsD = require('../lib/statsd.js');
 
 describe('#transportExtended', () => {
+  let dnsCount;
+  let originalAgentHost;
+
+  beforeEach(() => {
+    // It would redirect the clients built here without a host.
+    originalAgentHost = process.env.DD_AGENT_HOST;
+    delete process.env.DD_AGENT_HOST;
+  });
+
+  afterEach(() => {
+    if (originalAgentHost !== undefined) {
+      process.env.DD_AGENT_HOST = originalAgentHost;
+    }
+    // Restore here too, not only on the success path. A test that never gets
+    // its data callback would otherwise leave dns.lookup patched for the rest
+    // of the mocha process, corrupting every later test that counts lookups.
+    if (dnsCount) {
+      dnsCount.restore();
+      dnsCount = null;
+    }
+  });
+
   it('should handle empty messages correctly', done => {
     class TestStream extends Writable {
       _write(chunk, encoding, callback) { // eslint-disable-line class-methods-use-this
@@ -243,6 +266,105 @@ describe('#transportExtended', () => {
         protocol: 'tcp',
         host: '127.0.0.1',
         port: addr.port,
+      });
+      client.increment('test.metric');
+    });
+  });
+
+  it('should perform no dns lookups for TCP when no host is given', done => {
+    // Defaulting to the IPv4 literal rather than 'localhost' means the loopback
+    // path costs no resolution at all, matching UDP's behavior (see #185).
+    const tcpServer = net.createServer(socket => {
+      socket.setEncoding('ascii');
+      socket.on('data', () => {
+        const seen = dnsCount.count;
+        const hostnames = JSON.stringify(dnsCount.hostnames);
+        dnsCount.restore();
+        dnsCount = null;
+        // Tear down before asserting. An assertion thrown from this handler
+        // would otherwise leave tcpServer open, and the live handle stops
+        // mocha exiting at all rather than just failing the test.
+        client.close(() => {
+          tcpServer.close(() => {
+            assert.strictEqual(seen, 0, `expected no dns lookups, got ${seen} for ${hostnames}`);
+            done();
+          });
+        });
+      });
+    });
+
+    let client;
+    tcpServer.listen(0, '127.0.0.1', () => {
+      // Start counting only now: listen() resolves its own bind address, and
+      // that scaffolding lookup is not the client's.
+      dnsCount = dnsCounter.startCounting();
+      client = new StatsD({
+        protocol: 'tcp',
+        port: tcpServer.address().port,
+      });
+      client.increment('test.metric');
+    });
+  });
+
+  it('should reach an IPv4-only agent over TCP when no host is given', done => {
+    // The lookup-count test above is what guards the 127.0.0.1 default. This
+    // one checks delivery end to end. On stock Node 20+ it would also pass with
+    // localhost, since Node tries every resolved address family by default.
+    const tcpServer = net.createServer(socket => {
+      socket.setEncoding('ascii');
+      socket.on('data', data => {
+        // Tear down before asserting, per the note on the test above.
+        const payload = data;
+        client.close(() => {
+          tcpServer.close(() => {
+            assert.ok(payload.includes('test.metric'), `unexpected payload: ${payload}`);
+            done();
+          });
+        });
+      });
+    });
+
+    let client;
+    tcpServer.listen(0, '127.0.0.1', () => {
+      client = new StatsD({
+        protocol: 'tcp',
+        port: tcpServer.address().port,
+      });
+      client.increment('test.metric');
+    });
+  });
+
+  it('should reach an IPv6-only agent over TCP when the host is given explicitly', function (done) {
+    // The no-host default is 127.0.0.1, so an agent bound only to ::1 is
+    // reached by naming it. This is the documented migration for that default.
+    const tcpServer = net.createServer(socket => {
+      socket.setEncoding('ascii');
+      socket.on('data', data => {
+        // Tear down before asserting, per the note on the tests above.
+        const payload = data;
+        client.close(() => {
+          tcpServer.close(() => {
+            assert.ok(payload.includes('test.metric'), `unexpected payload: ${payload}`);
+            done();
+          });
+        });
+      });
+    });
+
+    let client;
+    tcpServer.once('error', err => {
+      // Only a host without IPv6 loopback is a legitimate skip. Anything else
+      // is a real failure and must not be swallowed.
+      if (err.code === 'EADDRNOTAVAIL' || err.code === 'EAFNOSUPPORT') {
+        return this.skip();
+      }
+      return done(err);
+    });
+    tcpServer.listen(0, '::1', () => {
+      client = new StatsD({
+        protocol: 'tcp',
+        host: '::1',
+        port: tcpServer.address().port,
       });
       client.increment('test.metric');
     });
