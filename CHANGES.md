@@ -1,6 +1,10 @@
 CHANGELOG
 =========
 
+## Unreleased
+
+* [@bdeitte](https://github.com/bdeitte) BREAKING: Default the `tcp` host to `127.0.0.1` instead of `localhost` when none is given, matching UDP and skipping a DNS lookup on each connect ([#185](https://github.com/bdeitte/hot-shots/issues/185)). A `tcp` client with no `host` whose agent listens on `::1` only must now pass `host` explicitly
+
 ## 19.1.0 (2026-12-27)
 
 * [@bdeitte](https://github.com/bdeitte) Fix `close()` leaving the socket open when the final flush fails, and a second `close()` on a `uds` socket aborting the process
