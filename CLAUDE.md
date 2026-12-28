@@ -11,6 +11,9 @@ hot-shots is a Node.js client library for StatsD, DogStatsD (Datadog), and Teleg
 ### Core Components
 - **lib/statsd.js**: Main Client class and constructor logic
 - **lib/transport.js**: Protocol implementations (UDP, TCP, UDS, stream)
+- **lib/dnsCache.js**: The `cacheDns` lookup cache in front of a UDP socket: its queue, refresh and failure cooldown
+- **lib/sendFailures.js**: Where a failed send is reported, how its drop is counted, and the once-per-run logging of queue-full refusals
+- **lib/deferredFailures.js**: Calling back send failures on a later tick (`failLater`), and containing a send callback that throws
 - **lib/statsFunctions.js**: Core metric methods (timing, increment, gauge, etc.)
 - **lib/helpers.js**: Tag formatting, sanitization, and utility functions
 - **lib/clientSocket.js**: Creating a client's socket, and replacing a TCP/UDS socket after a connection error
@@ -30,6 +33,8 @@ The library supports multiple transport protocols:
 - **TCP**: Persistent connection with graceful error handling
 - **UDS**: Unix Domain Sockets (requires unix-dgram optional dependency)
 - **Stream**: Raw stream protocol for custom transports
+
+If you are in any DNS, retry, or other protocol code, read through NETWORKING.md
 
 ### Client Architecture
 - Main Client class handles initialization and configuration
@@ -136,10 +141,12 @@ Search for existing coverage before writing a test, and put the test in the file
 that owns its subject. Do not create a new cross-cutting file (a
 "regressions" or "guards" file collecting unrelated cases) - every test file
 here is named for what it tests, and a new test almost always belongs in one
-that already exists. Useful starting points: `udpDnsCacheTransport.js` for the
-cacheDns cache, `close.js` for close semantics, `errorHandling.js` for
-errorHandler routing and containment, `telemetry.js` for counter buckets,
-`enqueueCallback.js` for callback timing.
+that already exists. Useful starting points: `udpDns.js` for everything about
+name resolution - lookup counts, the cacheDns cache, its pending queue and its
+close path, `transportBackpressure.js` for the write caps and bounded close,
+`close.js` for close semantics, `errorHandling.js` for errorHandler routing and
+containment, `telemetry.js` for counter buckets, `enqueueCallback.js` for
+callback timing.
 
 ### Test Isolation
 
@@ -209,7 +216,7 @@ Key points:
 - Restore the clock in `afterEach` to avoid affecting other tests
 - Use `clock.tick(ms)` to advance time instead of `setTimeout`
 
-See `test/udpDnsCacheTransport.js` and `test/udpSocketOptions.js` for examples.
+See `test/udpDns.js` and `test/udpSocketOptions.js` for examples.
 
 ## Dependencies
 
@@ -247,3 +254,4 @@ After making whatever changes are needed, you must do the following:
 2. Look at README.md and make an update only if needed
 3. Look at types.d.ts and types.d.mts and make an update only if needed
 4. Add the updates to CHANGES.md
+5. If the change touches lib/transport.js, lib/dnsCache.js, lib/sendFailures.js, lib/deferredFailures.js, lib/clientSocket.js, the error codes in lib/constants.js, the telemetry drop buckets, or the send, flush or close paths in lib/statsd.js and lib/helpers.js, update NETWORKING.md so it still matches the code. Keep it concise, and remove text that no longer applies rather than adding to it

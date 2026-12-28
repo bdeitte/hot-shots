@@ -1,6 +1,7 @@
 const assert = require('assert');
 const helpers = require('./helpers/helpers.js');
 const sinon = require('sinon');
+const dns = require('dns');
 
 const closeAll = helpers.closeAll;
 const createServer = helpers.createServer;
@@ -558,6 +559,62 @@ describe('#telemetry', () => {
   });
 
   describe('bytes tracking', () => {
+    it('should count a failed DNS lookup as a writer drop, not a queue drop', done => {
+      const originalLookup = dns.lookup;
+      server = createServer('udp', opts => {
+        dns.lookup = (host, options, callback) => setImmediate(() => {
+          const err = new Error('getaddrinfo ENOTFOUND localhost');
+          err.code = 'ENOTFOUND';
+          callback(err);
+        });
+        statsd = createHotShotsClient(Object.assign(opts, {
+          host: 'localhost',
+          cacheDns: true,
+          includeDatadogTelemetry: true
+        }), 'client');
+
+        statsd.increment('test.counter', 1, err => {
+          dns.lookup = originalLookup;
+          // Outside the callback, which has its throws contained.
+          setImmediate(() => {
+            assert.strictEqual(err.hotShotsCode, 'HOTSHOTS_DNS_LOOKUP_FAILED');
+            assert.strictEqual(statsd.telemetry.packetsDroppedWriter, 1);
+            assert.strictEqual(statsd.telemetry.packetsDroppedQueue, 0);
+            done();
+          });
+        });
+      });
+    });
+
+    it('should report a send that found no socket in the final flush of a close on the same tick', done => {
+      server = createServer('tcp', opts => {
+        statsd = createHotShotsClient(Object.assign(opts, {
+          includeDatadogTelemetry: true
+        }), 'client');
+        const flushed = [];
+        statsd.telemetry.setSendFunction(message => flushed.push(message));
+        statsd.socket.close();
+        statsd.socket = null;
+
+        let sendError = null;
+        statsd.increment('no.socket', err => {
+          sendError = err;
+        });
+        const recreated = Boolean(statsd.socket);
+        const errorOnSameTick = sendError;
+        statsd.close(() => {
+          statsd = null;
+          assert.ok(recreated, 'the send should have recreated the socket');
+          assert.strictEqual(errorOnSameTick, null, 'the callback should still wait for a later tick');
+          assert.strictEqual(sendError && sendError.hotShotsCode, 'HOTSHOTS_SOCKET_NOT_CREATED');
+          assert.strictEqual(flushed.length, 1);
+          assert.ok(flushed[0].includes('packets_dropped_writer:1|'), flushed[0]);
+          assert.ok(flushed[0].includes(`bytes_dropped_writer:${'no.socket:1|c'.length}|`), flushed[0]);
+          done();
+        });
+      });
+    });
+
     it('should track bytes sent on successful send', done => {
       server = createServer('udp', opts => {
         statsd = createHotShotsClient(Object.assign(opts, {

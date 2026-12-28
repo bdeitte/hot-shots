@@ -1,6 +1,19 @@
 CHANGELOG
 =========
 
+## Unreleased
+
+* [@bdeitte](https://github.com/bdeitte) BREAKING: Default the `tcp` host to `127.0.0.1` instead of `localhost` when none is given, matching UDP and skipping a DNS lookup on each connect ([#185](https://github.com/bdeitte/hot-shots/issues/185)). A `tcp` client with no `host` whose agent listens on `::1` only must now pass `host` explicitly
+* [@bdeitte](https://github.com/bdeitte) Improve `cacheDns`: concurrent sends share one lookup, a stale address keeps sending while a refresh runs (up to two TTLs without a lookup), a failed lookup backs off instead of retrying on every send, and the cold-start queue is bounded at 1000
+* [@bdeitte](https://github.com/bdeitte) A stalled or failed DNS lookup and a waiting `uds` retry no longer block `close()`. When the final flush fails its lookup, with or without `cacheDns`, the socket is now closed and the error goes to `errorHandler` or the console instead of the `close()` callback
+* [@bdeitte](https://github.com/bdeitte) Bound the memory a stalled receiver can retain. A `tcp` or `stream` socket that stays over the new `maxPendingWriteBytes` option (default 1 MiB) refuses sends until it drains, and `uds` sends waiting to retry are capped at 1000. With no callback or `errorHandler`, the console gets the first refusal and a periodic count, not a line per metric
+* [@bdeitte](https://github.com/bdeitte) Give every failure hot-shots classifies a `HOTSHOTS_*` code on a new `hotShotsCode` error property, listed in NETWORKING.md. Count refused sends as `packets_dropped_queue` and `bytes_dropped_queue` in the Datadog telemetry
+* [@bdeitte](https://github.com/bdeitte) BREAKING: Wrap every send failure in an error with the `Error sending hot-shots message:` prefix, keeping its `code` and `hotShotsCode`. Paths that passed the original error through, including a `dnsError` set on the client, now pass the wrapper, so a handler that compares the error by identity no longer matches
+* [@bdeitte](https://github.com/bdeitte) BREAKING: Deliver send failures on a later tick rather than on the stack of the send, so a callback that sends a metric on failure can no longer grow the stack without bound
+* [@bdeitte](https://github.com/bdeitte) Log, rather than pass back to the same `errorHandler`, the failure of a metric sent synchronously from inside `errorHandler`, and likewise for a socket `error` listener, so a handler that sends a metric on every failure cannot loop
+* [@bdeitte](https://github.com/bdeitte) Log a send callback that throws while a refused or deferred failure is reported, or after any `uds` send, instead of letting it escape. A callback that throws after a successful `udp`, `tcp` or `stream` send still raises an uncaught exception
+* [@bdeitte](https://github.com/bdeitte) Add NETWORKING.md, documenting the send path and failure modes of each transport, and link it from README.md
+
 ## 19.1.0 (2026-12-27)
 
 * [@bdeitte](https://github.com/bdeitte) Fix `close()` leaving the socket open when the final flush fails, and a second `close()` on a `uds` socket aborting the process
