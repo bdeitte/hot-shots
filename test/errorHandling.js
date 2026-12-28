@@ -1010,6 +1010,39 @@ describe('#errorHandling', () => {
       });
     });
 
+    [
+      { name: 'one metric', stat: 'from.listener', failures: 1 },
+      { name: 'a multi-metric send', stat: ['from.listener', 'from.listener.too'], failures: 2 }
+    ].forEach(({ name, stat, failures }) => {
+      it(`should log rather than emit the failure of ${name} sent from a socket error listener`, done => {
+        const state = createResendingClient({ errorHandler: undefined });
+        const restoreSends = failEverySend(state.client);
+        const heard = [];
+        state.client.socket.on('error', err => {
+          heard.push(err.message);
+          // Capped so that a loop still ends.
+          if (heard.length < 50) {
+            state.client.increment(stat);
+          }
+        });
+        state.client.increment('app.metric');
+        setTimeout(() => {
+          const heardFirst = heard.length;
+          state.logged.length = 0;
+          // A later failure of the application's own still reaches the listener.
+          state.client.increment('app.metric.two');
+          settleAndClose(state, restoreSends, 50, () => {
+            assert.strictEqual(heardFirst, 1, `the listener should hear only the app's failure, heard ${heardFirst}`);
+            assert.strictEqual(heard.length, 2, `the listener should hear the second failure, heard ${heard.length}`);
+            const logged = state.logged.filter(msg => msg.includes('sent from inside a socket error listener'));
+            assert.strictEqual(logged.length, failures,
+              `the listener's failed metrics should each be logged once, saw ${JSON.stringify(state.logged)}`);
+            done();
+          });
+        }, 50);
+      });
+    });
+
     it('should still give a metric errorHandler sends with a callback its failure', done => {
       const callbackErrors = [];
       const state = createResendingClient({}, client => {

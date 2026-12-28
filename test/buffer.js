@@ -380,6 +380,36 @@ describe('#buffer', () => {
         assertOverflowEnds({ protocol: 'uds', path: '/nonexistent/hot-shots-test.sock' }, 2, done);
       });
 
+      it('should not recurse when a socket error listener sends a metric', done => {
+        const stream = new PassThrough();
+        stream.destroy();
+        statsd = createHotShotsClient({
+          protocol: 'stream',
+          stream: stream,
+          maxBufferSize: 30,
+          bufferFlushInterval: 60000
+        }, 'client');
+        let calls = 0;
+        statsd.socket.on('error', () => {
+          // Capped so that a loop still ends.
+          if (calls < 50) {
+            calls++;
+            statsd.increment('from.listener');
+          }
+        });
+        // eslint-disable-next-line no-empty-function
+        console.error = () => {};
+        statsd.increment('app.one');
+        statsd.increment('app.metric.number.two');
+        // Send failures are reported on a later tick.
+        setTimeout(() => {
+          console.error = originalConsoleError;
+          assert.strictEqual(calls, 1, `the listener should be called once, saw ${calls}`);
+          assert.strictEqual(statsd.bufferHolder.buffer, 'from.listener:1|c');
+          done();
+        }, 50);
+      });
+
       it('should not keep sending when an overflow fails on a later tick', done => {
         const lookupError = Object.assign(new Error('getaddrinfo ENOTFOUND agent.invalid'), { code: 'ENOTFOUND' });
         sinon.stub(dns, 'lookup').callsFake((...args) => setImmediate(() => args[args.length - 1](lookupError)));

@@ -57,8 +57,9 @@ A failure goes to the send's callback, else errorHandler, else console.error plu
 callback that the same errorHandler made, so a handler that sends a metric on every failure
 cannot loop. A handler can send on another client, whose own errorHandler still gets the
 failure. Each send keeps the list of handlers that led to it (helpers.getActiveErrorHandlers),
-so two handlers that send on each other's client cannot loop either. The list holds the
-handlers on the stack when the send reaches sendMessage:
+so two handlers that send on each other's client cannot loop either. While that 'error' emit
+runs, the list holds the socket, so a metric that an application's own listener on it sends is
+only logged too. The list holds the handlers on the stack when the send reaches sendMessage:
 
 - A flush the handler causes, by calling flush() or overflowing the buffer, is logged too,
   even when it holds app metrics.
