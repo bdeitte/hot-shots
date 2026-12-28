@@ -4,6 +4,26 @@ import stream = require("stream");
 export type Tags = { [key: string]: string } | string[];
 export type Cardinality = 'none' | 'low' | 'orchestrator' | 'high';
 
+/**
+ * An Error reported to an errorHandler or a send callback.
+ *
+ * `hotShotsCode` is set on a failure hot-shots classified itself, to a
+ * `HOTSHOTS_*` code that `code` carries too. Other failures carry only the
+ * transport's `code`, such as `ERR_SOCKET_DESTROYED`. A `uds` error can carry a
+ * number: `1` for congestion, or a negative errno.
+ */
+export interface SendError extends Error {
+  code?: string | number;
+  hotShotsCode?: string;
+}
+
+/**
+ * Taken from a method so that its parameter is checked bivariantly. A handler
+ * declared with `NodeJS.ErrnoException`, whose `code` is only a string, then
+ * still compiles. `StatsCb` does the same.
+ */
+type SendErrorHandler = { handler(err: SendError): void }['handler'];
+
 export interface AggregationOptions {
   /** Interval in milliseconds between aggregation flushes. Default: 2000. */
   flushInterval?: number;
@@ -16,7 +36,7 @@ export interface ClientOptions {
   bufferHolder?: { buffer: string };
   cacheDns?: boolean;
   cacheDnsTtl?: number;
-  errorHandler?: ((err: Error) => void) | null;
+  errorHandler?: SendErrorHandler | null;
   globalTags?: Tags;
   includeDataDogTags?: boolean;
   datadog?: boolean;
@@ -61,7 +81,7 @@ export interface ChildClientOptions {
   globalTags?: Tags;
   prefix?: string;
   suffix?: string;
-  errorHandler?: ((err: Error) => void) | null;
+  errorHandler?: SendErrorHandler | null;
   cardinality?: Cardinality;
 }
 
@@ -121,7 +141,7 @@ export interface TimerContext {
   addTags(tags: Tags): void;
 }
 
-export type StatsCb = (error?: Error, bytes?: number) => void;
+export type StatsCb = { callback(error?: SendError, bytes?: number): void }['callback'];
 
 export class StatsD {
   constructor(options?: ClientOptions);
@@ -133,7 +153,7 @@ export class StatsD {
    * follow the change. Includes undefined so clearing it compiles under
    * exactOptionalPropertyTypes.
    */
-  errorHandler?: ((err: Error) => void) | null | undefined;
+  errorHandler?: SendErrorHandler | null | undefined;
 
   increment(stat: string, tags?: Tags): void;
   increment(stat: string | string[], value: number, sampleRate?: number, tags?: Tags, callback?: StatsCb): void;

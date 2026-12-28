@@ -558,6 +558,35 @@ describe('#telemetry', () => {
   });
 
   describe('bytes tracking', () => {
+    it('should report a send that found no socket in the final flush of a close on the same tick', done => {
+      server = createServer('tcp', opts => {
+        statsd = createHotShotsClient(Object.assign(opts, {
+          includeDatadogTelemetry: true
+        }), 'client');
+        const flushed = [];
+        statsd.telemetry.setSendFunction(message => flushed.push(message));
+        statsd.socket.close();
+        statsd.socket = null;
+
+        let sendError = null;
+        statsd.increment('no.socket', err => {
+          sendError = err;
+        });
+        const recreated = Boolean(statsd.socket);
+        const errorOnSameTick = sendError;
+        statsd.close(() => {
+          statsd = null;
+          assert.ok(recreated, 'the send should have recreated the socket');
+          assert.strictEqual(errorOnSameTick, null, 'the callback should still wait for a later tick');
+          assert.strictEqual(sendError && sendError.hotShotsCode, 'HOTSHOTS_SOCKET_NOT_CREATED');
+          assert.strictEqual(flushed.length, 1);
+          assert.ok(flushed[0].includes('packets_dropped_writer:1|'), flushed[0]);
+          assert.ok(flushed[0].includes(`bytes_dropped_writer:${'no.socket:1|c'.length}|`), flushed[0]);
+          done();
+        });
+      });
+    });
+
     it('should track bytes sent on successful send', done => {
       server = createServer('udp', opts => {
         statsd = createHotShotsClient(Object.assign(opts, {

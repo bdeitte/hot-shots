@@ -11,6 +11,8 @@ hot-shots is a Node.js client library for StatsD, DogStatsD (Datadog), and Teleg
 ### Core Components
 - **lib/statsd.js**: Main Client class and constructor logic
 - **lib/transport.js**: Protocol implementations (UDP, TCP, UDS, stream)
+- **lib/sendFailures.js**: Wrapping a failed send's error, and where it is reported
+- **lib/deferredFailures.js**: Calling back send failures on a later tick (`failLater`), and containing a send callback that throws
 - **lib/statsFunctions.js**: Core metric methods (timing, increment, gauge, etc.)
 - **lib/helpers.js**: Tag formatting, sanitization, and utility functions
 - **lib/clientSocket.js**: Creating a client's socket, and replacing a TCP/UDS socket after a connection error

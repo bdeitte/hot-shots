@@ -371,6 +371,10 @@ If the optional callback is not given, an error is thrown in some cases and a co
 
 For broad error coverage, specify an `errorHandler` in your root client. It catches errors in socket setup, sending of messages, and closing of the socket.
 
+An `errorHandler` can safely send a metric synchronously. If that send fails, the failure is logged with `console.error` rather than passed back to the same `errorHandler`, so it cannot loop. A metric sent later, such as after an `await` or from a timer, is not recognized as coming from the handler, so give it its own callback or it can loop. With buffering (the default for `uds`) or `aggregation`, a metric the handler sends usually goes out in a later flush, so `errorHandler` can be called on every flush while the transport is failing.
+
+An error from a failed send has a message starting with `Error sending hot-shots message:`, and keeps the `code` of the original error, such as `ERR_SOCKET_DESTROYED`. When hot-shots classified the failure itself, `hotShotsCode` is set as well: `HOTSHOTS_SOCKET_NOT_CREATED` for a send with no socket because creating it failed, or `HOTSHOTS_FLUSH_TIMEOUT` for a flush that hot-shots stopped waiting on. In TypeScript, the error given to an `errorHandler` or a send callback is typed as `SendError`, an `Error` with the optional `code` and `hotShotsCode` properties.
+
 In unbuffered mode (`maxBufferSize === 0`), if you specify both an `errorHandler` and a per-metric callback, the callback takes precedence. In buffered mode (`maxBufferSize > 0`), per-metric callbacks do not receive send errors from periodic or overflow-driven flushes — those errors go to `errorHandler` (or are logged). See [Callback semantics](#callback-semantics) for details.
 
 An `errorHandler` that throws is contained rather than propagated, on every path that reaches it, including the socket `error` event, the constructor, and `check()`/`event()` on an unsupported client. hot-shots reports the throw with `console.error` and continues, so one bad handler cannot surface at an unrelated call site or end the process from inside a transport callback.
@@ -381,7 +385,7 @@ The per-metric `callback` argument has different behavior depending on whether b
 
 Unbuffered mode (`maxBufferSize === 0`, the default for UDP/TCP):
 - On the successful send path the callback is invoked asynchronously after the underlying transport completes, with signature `(error, bytes)` — `error` is `null` and `bytes` is the number of bytes written.
-- On failure `error` is set. Some failure paths invoke the callback synchronously before any async send happens — for example, a cached DNS lookup error or a missing socket. Sampled-out metrics also invoke the callback synchronously, with no arguments.
+- On failure `error` is set, always on a later tick than the send itself. Sampled-out metrics invoke the callback synchronously, with no arguments.
 - If you specify both `errorHandler` and `callback`, the callback takes precedence — the error is reported to the callback only.
 
 Buffered mode (`maxBufferSize > 0`, the default for UDS):

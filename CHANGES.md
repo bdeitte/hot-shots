@@ -4,6 +4,11 @@ CHANGELOG
 ## Unreleased
 
 * [@bdeitte](https://github.com/bdeitte) BREAKING: Default the `tcp` host to `127.0.0.1` instead of `localhost` when none is given, matching UDP and skipping a DNS lookup on each connect ([#185](https://github.com/bdeitte/hot-shots/issues/185)). A `tcp` client with no `host` whose agent listens on `::1` only must now pass `host` explicitly
+* [@bdeitte](https://github.com/bdeitte) BREAKING: Deliver send failures on a later tick rather than on the stack of the send, so a callback that sends a metric on failure can no longer grow the stack without bound
+* [@bdeitte](https://github.com/bdeitte) BREAKING: Wrap every send failure in an error with the `Error sending hot-shots message:` prefix, keeping its `code`. Paths that passed the original error through, including a `dnsError` set on the client, now pass the wrapper, so a handler that compares the error by identity no longer matches
+* [@bdeitte](https://github.com/bdeitte) Add a `hotShotsCode` property to failures hot-shots classifies itself, such as `HOTSHOTS_SOCKET_NOT_CREATED`, and a `SendError` type for TypeScript
+* [@bdeitte](https://github.com/bdeitte) Log, rather than pass back to the same `errorHandler`, the failure of a metric sent synchronously from inside `errorHandler`, and likewise for a socket `error` listener, so a handler that sends a metric on every failure cannot loop
+* [@bdeitte](https://github.com/bdeitte) Log a send callback that throws while a deferred failure is reported, or after any `uds` send, instead of letting it escape
 
 ## 19.1.0 (2026-12-27)
 
