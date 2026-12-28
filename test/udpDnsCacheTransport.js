@@ -202,6 +202,32 @@ describe('#udpDnsCacheTransport', () => {
         clock.tick(1000);
       });
     });
+
+    it('should call back on a later tick when dns.lookup fails before it returns', done => {
+      server = createServer(udpServerType, opts => {
+        clock = sinon.useFakeTimers();
+        mockDgramSocket();
+
+        statsd = createHotShotsClient(Object.assign(opts, {
+          host: 'localhost',
+          cacheDns: true,
+        }), 'client');
+
+        // A patched lookup can do this, though Node's own cannot.
+        dns.lookup = (host, options, callback) => {
+          callback(Object.assign(new Error('DNS lookup failed'), { code: 'ENOTFOUND' }));
+        };
+
+        const errors = [];
+        statsd.send('test', {}, error => errors.push(error));
+        const calledBeforeReturn = errors.length;
+        clock.tick(1000);
+
+        assert.strictEqual(calledBeforeReturn, 0, 'the callback should not run on the stack of the send');
+        assert.deepStrictEqual(errors.map(error => error.code), ['ENOTFOUND']);
+        done();
+      });
+    });
   });
 
   describe('IP address host', () => {

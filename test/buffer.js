@@ -328,14 +328,15 @@ describe('#buffer', () => {
       });
 
       /**
-       * Overflows the buffer of a client whose sends fail before they return
-       * and whose errorHandler sends a metric each time. Two of that metric do
-       * not fit in the buffer, so each one the handler sends overflows it again.
+       * Overflows the buffer of a client whose sends all fail and whose
+       * errorHandler sends a metric each time. Two of that metric do not fit in
+       * the buffer, so each one the handler sends overflows it again.
        * @param {Object} opts - client options that make every send fail
        * @param {number} expectedCalls - how often errorHandler should be called
+       * @param {Function} done - the mocha callback
        * @returns {void}
        */
-      const assertOverflowEnds = (opts, expectedCalls) => {
+      const assertOverflowEnds = (opts, expectedCalls, done) => {
         const logged = [];
         let calls = 0;
         let overflowing = false;
@@ -354,28 +355,32 @@ describe('#buffer', () => {
         overflowing = true;
         console.error = msg => logged.push(String(msg));
         statsd.increment('app.metric.number.two');
-        console.error = originalConsoleError;
-        overflowing = false;
-        assert.strictEqual(calls, expectedCalls, `errorHandler should be called ${expectedCalls} times, saw ${calls}`);
-        assert.strictEqual(statsd.bufferHolder.buffer, 'from.handler:1|c');
-        assert.ok(logged.length > 0 && logged.every(msg => msg.startsWith('Error: ')),
-          `the failure of what the handler overflowed should be logged, saw ${JSON.stringify(logged)}`);
+        // Send failures are reported on a later tick.
+        setTimeout(() => {
+          console.error = originalConsoleError;
+          overflowing = false;
+          assert.strictEqual(calls, expectedCalls, `errorHandler should be called ${expectedCalls} times, saw ${calls}`);
+          assert.strictEqual(statsd.bufferHolder.buffer, 'from.handler:1|c');
+          assert.ok(logged.length > 0 && logged.every(msg => msg.includes('a metric sent from inside errorHandler failed')),
+            `the failure of what the handler overflowed should be logged, saw ${JSON.stringify(logged)}`);
+          done();
+        }, 50);
       };
 
-      it('should not recurse when an overflow is sent on a destroyed stream', () => {
+      it('should not recurse when an overflow is sent on a destroyed stream', done => {
         const stream = new PassThrough();
         stream.destroy();
-        assertOverflowEnds({ protocol: 'stream', stream: stream }, 1);
+        assertOverflowEnds({ protocol: 'stream', stream: stream }, 1, done);
       });
 
-      it('should not recurse when an overflow is sent with a socket that cannot be created', () => {
+      it('should not recurse when an overflow is sent with a socket that cannot be created', done => {
         // The failed creation and the failed send are each reported. What the
         // handler sends is inside the restart rate limit, so it does not try
         // the creation again.
-        assertOverflowEnds({ protocol: 'uds', path: '/nonexistent/hot-shots-test.sock' }, 2);
+        assertOverflowEnds({ protocol: 'uds', path: '/nonexistent/hot-shots-test.sock' }, 2, done);
       });
 
-      it('should not recurse when a socket error listener sends a metric', () => {
+      it('should not recurse when a socket error listener sends a metric', done => {
         const stream = new PassThrough();
         stream.destroy();
         statsd = createHotShotsClient({
@@ -392,14 +397,17 @@ describe('#buffer', () => {
             statsd.increment('from.listener');
           }
         });
-        statsd.increment('app.one');
         // eslint-disable-next-line no-empty-function
         console.error = () => {};
+        statsd.increment('app.one');
         statsd.increment('app.metric.number.two');
-        console.error = originalConsoleError;
-        const buffered = statsd.bufferHolder.buffer;
-        assert.strictEqual(calls, 1, `the listener should be called once, saw ${calls}`);
-        assert.strictEqual(buffered, 'from.listener:1|c');
+        // Send failures are reported on a later tick.
+        setTimeout(() => {
+          console.error = originalConsoleError;
+          assert.strictEqual(calls, 1, `the listener should be called once, saw ${calls}`);
+          assert.strictEqual(statsd.bufferHolder.buffer, 'from.listener:1|c');
+          done();
+        }, 50);
       });
 
       it('should not keep sending when an overflow fails on a later tick', done => {

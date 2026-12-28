@@ -684,7 +684,7 @@ describe('#close', () => {
       });
     });
 
-    it('async close-time error reaches root errorHandler when no close callback (regression for stale on-socket flag)', done => {
+    it('async close-time error reaches root errorHandler when no close callback', done => {
       // A root client built with an errorHandler has its errorListener on the
       // socket. _close() detaches that listener before it waits, so the emit
       // below does not reach errorHandler through the socket. handleSocketErr
@@ -1066,7 +1066,7 @@ describe('#close', () => {
       closesSocketOpenedByFlush(client => {
         client.socket.close();
         client.socket = null;
-      }, undefined, done);
+      }, 'HOTSHOTS_SOCKET_NOT_CREATED', done);
     });
 
     it('tcp: closes the replacement for a destroyed socket', done => {
