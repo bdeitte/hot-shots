@@ -1,5 +1,6 @@
 const assert = require('assert');
 const dnsCounter = require('./helpers/dnsCounter.js');
+const helpers = require('./helpers/helpers.js');
 const net = require('net');
 const { Writable } = require('stream');
 const StatsD = require('../lib/statsd.js');
@@ -7,6 +8,8 @@ const StatsD = require('../lib/statsd.js');
 describe('#transportExtended', () => {
   let dnsCount;
   let originalAgentHost;
+  let server;
+  let statsd;
 
   beforeEach(() => {
     // It would redirect the clients built here without a host.
@@ -14,7 +17,7 @@ describe('#transportExtended', () => {
     delete process.env.DD_AGENT_HOST;
   });
 
-  afterEach(() => {
+  afterEach(done => {
     if (originalAgentHost !== undefined) {
       process.env.DD_AGENT_HOST = originalAgentHost;
     }
@@ -25,6 +28,13 @@ describe('#transportExtended', () => {
       dnsCount.restore();
       dnsCount = null;
     }
+    // The TCP tests close these themselves before they assert. One that fails
+    // or times out first would leave the server open, and mocha could not exit.
+    const openServer = server;
+    const openClient = statsd;
+    server = null;
+    statsd = null;
+    helpers.closeAll(openServer, openClient, false, done);
   });
 
   it('should handle empty messages correctly', done => {
@@ -242,50 +252,46 @@ describe('#transportExtended', () => {
   });
 
   it('should add newline to TCP messages', done => {
-    const tcpServer = net.createServer(socket => {
+    server = net.createServer(socket => {
       socket.setEncoding('ascii');
       socket.on('data', data => {
         // TCP messages should end with newline
         assert.ok(data.endsWith('\n'), `Expected newline at end, got: ${JSON.stringify(data)}`);
-        client.close(() => {
-          tcpServer.close(() => {
+        statsd.close(() => {
+          server.close(() => {
             done();
           });
         });
       });
     });
 
-    let client;
     // Bind and connect the IP literal rather than 'localhost'. Where localhost
     // resolves to ::1 first, the server listens on IPv6 only while the client
-    // reaches IPv4, and this test times out without ever closing tcpServer --
-    // the leaked handle then keeps mocha from exiting at all.
-    tcpServer.listen(0, '127.0.0.1', () => {
-      const addr = tcpServer.address();
-      client = new StatsD({
+    // reaches IPv4, and this test times out.
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      statsd = new StatsD({
         protocol: 'tcp',
         host: '127.0.0.1',
         port: addr.port,
       });
-      client.increment('test.metric');
+      statsd.increment('test.metric');
     });
   });
 
   it('should perform no dns lookups for TCP when no host is given', done => {
     // Defaulting to the IPv4 literal rather than 'localhost' means the loopback
     // path costs no resolution at all, matching UDP's behavior (see #185).
-    const tcpServer = net.createServer(socket => {
+    server = net.createServer(socket => {
       socket.setEncoding('ascii');
       socket.on('data', () => {
         const seen = dnsCount.count;
         const hostnames = JSON.stringify(dnsCount.hostnames);
         dnsCount.restore();
         dnsCount = null;
-        // Tear down before asserting. An assertion thrown from this handler
-        // would otherwise leave tcpServer open, and the live handle stops
-        // mocha exiting at all rather than just failing the test.
-        client.close(() => {
-          tcpServer.close(() => {
+        // Tear down before asserting.
+        statsd.close(() => {
+          server.close(() => {
             assert.strictEqual(seen, 0, `expected no dns lookups, got ${seen} for ${hostnames}`);
             done();
           });
@@ -293,16 +299,15 @@ describe('#transportExtended', () => {
       });
     });
 
-    let client;
-    tcpServer.listen(0, '127.0.0.1', () => {
+    server.listen(0, '127.0.0.1', () => {
       // Start counting only now: listen() resolves its own bind address, and
       // that scaffolding lookup is not the client's.
       dnsCount = dnsCounter.startCounting();
-      client = new StatsD({
+      statsd = new StatsD({
         protocol: 'tcp',
-        port: tcpServer.address().port,
+        port: server.address().port,
       });
-      client.increment('test.metric');
+      statsd.increment('test.metric');
     });
   });
 
@@ -310,13 +315,13 @@ describe('#transportExtended', () => {
     // The lookup-count test above is what guards the 127.0.0.1 default. This
     // one checks delivery end to end. On stock Node 20+ it would also pass with
     // localhost, since Node tries every resolved address family by default.
-    const tcpServer = net.createServer(socket => {
+    server = net.createServer(socket => {
       socket.setEncoding('ascii');
       socket.on('data', data => {
-        // Tear down before asserting, per the note on the test above.
+        // Tear down before asserting.
         const payload = data;
-        client.close(() => {
-          tcpServer.close(() => {
+        statsd.close(() => {
+          server.close(() => {
             assert.ok(payload.includes('test.metric'), `unexpected payload: ${payload}`);
             done();
           });
@@ -324,26 +329,25 @@ describe('#transportExtended', () => {
       });
     });
 
-    let client;
-    tcpServer.listen(0, '127.0.0.1', () => {
-      client = new StatsD({
+    server.listen(0, '127.0.0.1', () => {
+      statsd = new StatsD({
         protocol: 'tcp',
-        port: tcpServer.address().port,
+        port: server.address().port,
       });
-      client.increment('test.metric');
+      statsd.increment('test.metric');
     });
   });
 
   it('should reach an IPv6-only agent over TCP when the host is given explicitly', function (done) {
     // The no-host default is 127.0.0.1, so an agent bound only to ::1 is
     // reached by naming it. This is the documented migration for that default.
-    const tcpServer = net.createServer(socket => {
+    server = net.createServer(socket => {
       socket.setEncoding('ascii');
       socket.on('data', data => {
-        // Tear down before asserting, per the note on the tests above.
+        // Tear down before asserting.
         const payload = data;
-        client.close(() => {
-          tcpServer.close(() => {
+        statsd.close(() => {
+          server.close(() => {
             assert.ok(payload.includes('test.metric'), `unexpected payload: ${payload}`);
             done();
           });
@@ -351,8 +355,7 @@ describe('#transportExtended', () => {
       });
     });
 
-    let client;
-    tcpServer.once('error', err => {
+    server.once('error', err => {
       // Only a host without IPv6 loopback is a legitimate skip. Anything else
       // is a real failure and must not be swallowed.
       if (err.code === 'EADDRNOTAVAIL' || err.code === 'EAFNOSUPPORT') {
@@ -360,13 +363,13 @@ describe('#transportExtended', () => {
       }
       return done(err);
     });
-    tcpServer.listen(0, '::1', () => {
-      client = new StatsD({
+    server.listen(0, '::1', () => {
+      statsd = new StatsD({
         protocol: 'tcp',
         host: '::1',
-        port: tcpServer.address().port,
+        port: server.address().port,
       });
-      client.increment('test.metric');
+      statsd.increment('test.metric');
     });
   });
 
@@ -374,12 +377,11 @@ describe('#transportExtended', () => {
     // No setEncoding on this server on purpose: the assertion is on the bytes that
     // reach the socket, which a decode on this side would hide.
     const line = 'caf\u00e9.orders:1|c|#city:\u6771\u4eac\n';
-    let client;
-    const tcpServer = net.createServer(socket => {
+    server = net.createServer(socket => {
       socket.on('data', data => {
-        // Close before asserting so a failed assertion cannot leave tcpServer open
-        client.close(() => {
-          tcpServer.close(() => {
+        // Tear down before asserting.
+        statsd.close(() => {
+          server.close(() => {
             assert.strictEqual(data.toString('hex'), Buffer.from(line, 'utf8').toString('hex'));
             done();
           });
@@ -387,13 +389,13 @@ describe('#transportExtended', () => {
       });
     });
 
-    tcpServer.listen(0, '127.0.0.1', () => {
-      client = new StatsD({
+    server.listen(0, '127.0.0.1', () => {
+      statsd = new StatsD({
         protocol: 'tcp',
         host: '127.0.0.1',
-        port: tcpServer.address().port,
+        port: server.address().port,
       });
-      client.increment('caf\u00e9.orders', 1, { city: '\u6771\u4eac' });
+      statsd.increment('caf\u00e9.orders', 1, { city: '\u6771\u4eac' });
     });
   });
 
