@@ -44,8 +44,9 @@ flowchart TD
 Every send converges on sendMessage. It:
 
 - recreates a missing tcp or uds socket (createMissingSocket), though the send that found it
-  missing still fails with HOTSHOTS_SOCKET_NOT_CREATED. A metric errorHandler sends while the
-  creation is being reported does not start another
+  missing still fails with HOTSHOTS_SOCKET_NOT_CREATED. After a failed attempt, sends inside
+  the restart rate limit only fail. A metric errorHandler sends while the creation is being
+  reported does not start another
 - refuses a cacheDns hostname send once close() has latched the DNS queue shut
   (isDnsSendBlocked), before counting it in flight
 - counts messagesInFlight so close() can drain, records telemetry, and triggers tcp/uds
@@ -207,9 +208,10 @@ sequenceDiagram
 
 protocolErrorHandler tries at most one replacement per tcpGracefulRestartRateLimit /
 udsGracefulRestartRateLimit (default 1000 ms), counted from the socket's creation or the
-last failed attempt (_replacementFailedAt). If the new transport cannot be created, the old
-socket stays, and errorHandler (or the console) gets two reports: the creation error and
-the failed replacement. Three paths call it:
+last failed attempt (_recreationFailedAt, shared with createMissingSocket). A time still to
+come means the clock was set back, and counts as outside the limit. If the new transport
+cannot be created, the old socket stays, and errorHandler (or the console) gets two reports:
+the creation error and the failed replacement. Three paths call it:
 
 - The socket's 'error' listener, added by maybeAddProtocolErrorHandler.
 - sendMessage, when send() returns an Error. The tcp transport does so when it finds its
@@ -226,8 +228,9 @@ The rules:
 - ERR_SOCKET_DESTROYED is in tcpErrors(). A connection error inside the rate limit leaves
   the socket destroyed, and the first send past the limit replaces it.
 - Nothing opens a socket that outlives close(). A socket that Client._close has marked
-  closeRequested is never replaced, and createMissingSocket creates none once the client or a
-  parent of it has closed.
+  closeRequested is never replaced, and createMissingSocket creates none once the client, or a
+  parent whose socket it shares, has closed. A child with a socket of its own still can, since
+  its own close() closes it.
 - An errorHandler that sends a metric on every report must not multiply the work.
   _replacingSocket keeps a send made from a report on the same stack from starting a second
   replacement. Counting failed attempts in the rate limit means a failing send inside the
@@ -355,6 +358,9 @@ sequenceDiagram
 - The socket is closed even when the final flush fails, because the failed send may have
   created or replaced it. The callback gets the flush error once the close has finished, and
   a socket error before that goes to errorHandler or the console.
+- A second close(), on the same client or another sharing its socket, does not close a udp or
+  uds socket again. That throws on udp, and in unix-dgram aborts the process. tcp and stream
+  allow it, so there it goes ahead and waits for a stream's pending destroy.
 - DNS cancellation waits for the drain to end, so a send whose lookup resolves within the
   budget still goes out. Only the flush guard cancels earlier, since the flush is already
   stuck.

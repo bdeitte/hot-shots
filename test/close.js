@@ -1272,6 +1272,159 @@ describe('#close', () => {
     });
   });
 
+  describe('a second close()', () => {
+    // unix-dgram does not support Windows.
+    const protocols = process.platform === 'win32' ? ['udp', 'tcp'] : ['udp', 'uds', 'tcp'];
+
+    /**
+     * Builds a client with a metric buffered and sends that always fail, and
+     * counts how often its socket is closed. Closing a uds socket twice aborts
+     * the process, so that throws here instead, as it does on udp.
+     * @param {string} protocol - the protocol to use
+     * @param {Function} callback - called with the client and a function that
+     *   returns the number of closes
+     * @returns {void}
+     */
+    const createFailingClient = (protocol, callback) => {
+      server = createServer(protocol, opts => {
+        const client = createHotShotsClient(Object.assign(opts, {
+          protocol: protocol,
+          maxBufferSize: 1000,
+          bufferFlushInterval: 60000,
+          closingFlushInterval: 5
+        }), 'client');
+        const socket = client.socket;
+        const realClose = socket.close;
+        let closes = 0;
+        socket.send = (buf, sendCallback) => sendCallback(new Error('send failed'));
+        socket.close = () => {
+          closes++;
+          if (closes > 1 && protocol !== 'tcp') {
+            throw new Error('already closed');
+          }
+          realClose();
+        };
+        client.increment('buffered');
+        callback(client, () => closes);
+      });
+    };
+
+    /**
+     * Closes the server, then runs the assertions.
+     * @param {Function} assertions - what to check
+     * @param {Function} done - the test's callback
+     * @returns {void}
+     */
+    const closeServerThen = (assertions, done) => {
+      server.close();
+      server = null;
+      try {
+        assertions();
+        done();
+      } catch (assertErr) {
+        done(assertErr);
+      }
+    };
+
+    protocols.forEach(protocol => {
+      // A tcp close is repeatable, so its second one is only a no-op.
+      const expectedCloses = protocol === 'tcp' ? 2 : 1;
+
+      it(`${protocol}: succeeds after a first one whose final flush failed`, done => {
+        createFailingClient(protocol, (client, closeCount) => {
+          client.close(firstErr => {
+            client.close(secondErr => {
+              closeServerThen(() => {
+                assert.ok(firstErr && firstErr.message.includes('send failed'), `saw ${firstErr}`);
+                assert.ok(!secondErr, `saw ${secondErr}`);
+                assert.strictEqual(closeCount(), expectedCloses);
+              }, done);
+            });
+          });
+        });
+      });
+
+      it(`${protocol}: succeeds on a parent whose child closed the shared socket`, done => {
+        createFailingClient(protocol, (client, closeCount) => {
+          client.childClient().close(() => {
+            client.close(err => {
+              closeServerThen(() => {
+                assert.ok(!err, `saw ${err}`);
+                assert.strictEqual(closeCount(), expectedCloses);
+              }, done);
+            });
+          });
+        });
+      });
+
+      it(`${protocol}: does not loop when errorHandler calls it`, done => {
+        const handled = [];
+        createFailingClient(protocol, (client, closeCount) => {
+          client.errorHandler = err => {
+            handled.push(err.message);
+            // Capped so that a loop still ends.
+            if (handled.length < 10) {
+              client.close();
+            }
+          };
+          client.close();
+          setTimeout(() => {
+            closeServerThen(() => {
+              assert.strictEqual(handled.length, 1, `errorHandler should be called once, saw ${JSON.stringify(handled)}`);
+              assert.strictEqual(closeCount(), expectedCloses);
+            }, done);
+          }, 200);
+        });
+      });
+    });
+
+    protocols.filter(protocol => protocol !== 'tcp').forEach(protocol => {
+      it(`${protocol}: closes the socket when the first one threw`, done => {
+        server = createServer(protocol, opts => {
+          const client = createHotShotsClient(Object.assign(opts, { protocol: protocol, closingFlushInterval: 5 }), 'client');
+          const realClose = client.socket.close;
+          let closed = false;
+          client.socket.on('close', () => { closed = true; });
+          client.socket.close = () => { throw new Error('boom from socket close'); };
+          client.close(firstErr => {
+            client.socket.close = realClose;
+            client.close(secondErr => {
+              closeServerThen(() => {
+                assert.ok(firstErr && firstErr.message.includes('boom from socket close'), `saw ${firstErr}`);
+                assert.ok(!secondErr, `saw ${secondErr}`);
+                assert.strictEqual(closed, true, 'the second close should close the socket');
+              }, done);
+            });
+          });
+        });
+      });
+    });
+
+    // Not tested on tcp, where Node marks a socket closed as soon as it is
+    // destroyed. Its 'close' can come after the second callback, as on Windows.
+    it('stream: waits for a destroy the first one started', done => {
+      const stream = new Writable({
+        write(chunk, encoding, callback) {
+          callback();
+        },
+        destroy(_err, callback) {
+          setTimeout(callback, 50);
+        }
+      });
+      const client = createHotShotsClient({ protocol: 'stream', stream: stream, closingFlushInterval: 5 }, 'client');
+      client.close();
+      client.close(err => {
+        try {
+          assert.ok(!err, `saw ${err}`);
+          assert.strictEqual(stream.closed, true, 'the callback should wait for the stream to close');
+          done();
+        } catch (assertErr) {
+          done(assertErr);
+        }
+      });
+    });
+  });
+
   describe('sends after close', () => {
     it('tcp: do not open a new socket for a child on the closed socket or for the client', done => {
       server = createServer('tcp', opts => {
@@ -1336,6 +1489,50 @@ describe('#close', () => {
                 try {
                   assert.strictEqual(childSocket, null, 'a send from the child must not open a socket');
                   assert.strictEqual(clientSocket, null, 'a send from the closed client must not open a socket');
+                  done();
+                } catch (assertErr) {
+                  done(assertErr);
+                }
+              });
+            });
+          });
+        });
+      });
+    });
+
+    it('tcp: create a socket for an open child that has its own rather than its closed parent\'s', done => {
+      const originalConnect = net.connect;
+      server = createServer('tcp', opts => {
+        let client;
+        let child;
+        net.connect = () => {
+          throw new Error('connect refused');
+        };
+        try {
+          client = createHotShotsClient(Object.assign(opts, {
+            protocol: 'tcp',
+            // eslint-disable-next-line no-empty-function
+            errorHandler() {}
+          }), 'client');
+          // The parent has no socket to share, so this child creates its own,
+          // which its own close() closes.
+          child = client.childClient();
+        } finally {
+          net.connect = originalConnect;
+        }
+        client.close(() => {
+          child.increment('from.child', () => {
+            const childSocket = child.socket;
+            let closed = false;
+            if (childSocket) {
+              childSocket.on('close', () => { closed = true; });
+            }
+            child.close(() => {
+              server.close(() => {
+                server = null;
+                try {
+                  assert.ok(childSocket, 'a send from the open child should create its socket');
+                  assert.strictEqual(closed, true, 'closing the child should close its socket');
                   done();
                 } catch (assertErr) {
                   done(assertErr);

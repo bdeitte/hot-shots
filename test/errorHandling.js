@@ -486,6 +486,9 @@ describe('#errorHandling', () => {
     const originalConnect = net.connect;
     const originalConsoleError = console.error;
 
+    // eslint-disable-next-line no-empty-function
+    const ignoreFailure = () => {};
+
     afterEach(() => {
       net.connect = originalConnect;
       console.error = originalConsoleError;
@@ -544,6 +547,79 @@ describe('#errorHandling', () => {
           const contained = logged.filter(msg => msg.includes(expected));
           assert.strictEqual(contained.length, 1,
             `the throw should be reported once with console.error, saw ${JSON.stringify(logged)}`);
+          done();
+        });
+      });
+    });
+
+    [
+      { protocol: 'tcp', limitOption: 'tcpGracefulRestartRateLimit' },
+      { protocol: 'uds', limitOption: 'udsGracefulRestartRateLimit' }
+    ].forEach(({ protocol, limitOption }) => {
+      it(`should wait out the rate limit between failed attempts to create a ${protocol} socket`, done => {
+        clock = sinon.useFakeTimers({ toFake: ['Date'] });
+        let seen = [];
+        net.connect = () => {
+          throw new Error('connect refused');
+        };
+        const client = createHotShotsClient({
+          protocol: protocol,
+          path: '/nonexistent/hot-shots-test.sock',
+          [limitOption]: 4000,
+          maxBufferSize: 0,
+          errorHandler: err => seen.push(err.message)
+        }, 'client');
+        // Drops the failure of the attempt made by the constructor.
+        seen = [];
+        const attempts = [];
+        /**
+         * Sends five metrics, then notes how many attempts have failed so far.
+         * @returns {void}
+         */
+        const sendFive = () => {
+          for (let i = 0; i < 5; i++) {
+            client.increment('no.socket');
+          }
+          attempts.push(seen.filter(msg => !msg.includes('Socket not created properly')).length);
+        };
+        sendFive();
+        clock.tick(3999);
+        sendFive();
+        clock.tick(1);
+        sendFive();
+        client.close(() => {
+          const failedSends = seen.filter(msg => msg.includes('Socket not created properly')).length;
+          assert.deepStrictEqual(attempts, [1, 1, 2], 'there should be one attempt per rate limit');
+          assert.strictEqual(failedSends, 15, 'every failed send should still be reported');
+          done();
+        });
+      });
+    });
+
+    it('should create the socket on a send after the rate limit has passed', done => {
+      server = createServer('tcp', opts => {
+        clock = sinon.useFakeTimers({ toFake: ['Date'] });
+        sendWithoutSocket(opts, () => {
+          // The server can be reached again from here on.
+          statsd.increment('inside.limit', ignoreFailure);
+          const insideLimit = statsd.socket;
+          clock.tick(1000);
+          statsd.increment('after.limit', ignoreFailure);
+          assert.strictEqual(insideLimit, null, 'the socket should not be created inside the rate limit');
+          assert.ok(statsd.socket, 'the socket should be created once the rate limit has passed');
+          done();
+        });
+      });
+    });
+
+    it('should create the socket on a send after the clock is set back', done => {
+      server = createServer('tcp', opts => {
+        clock = sinon.useFakeTimers({ now: 7200000, toFake: ['Date'] });
+        sendWithoutSocket(opts, () => {
+          // The server can be reached again from here on.
+          clock.setSystemTime(3600000);
+          statsd.increment('after.clock.change', ignoreFailure);
+          assert.ok(statsd.socket, 'the socket should be created without waiting for the clock to catch up');
           done();
         });
       });
@@ -823,9 +899,10 @@ describe('#errorHandling', () => {
       setTimeout(() => {
         console.error = originalConsoleError;
         state.client.close(() => {
-          // The app metric's failed creation, its failed send, and the failed
-          // creation for the metric sent from that second report.
-          assert.strictEqual(state.handlerErrors.length, 3,
+          // The app metric's failed creation and its failed send. The metric
+          // sent from that second report is inside the restart rate limit, so
+          // it does not try the creation again.
+          assert.strictEqual(state.handlerErrors.length, 2,
             `errorHandler should be called a fixed number of times, saw ${state.handlerErrors.length}`);
           done();
         });
@@ -2143,6 +2220,69 @@ describe('#errorHandling', () => {
             });
           });
 
+          it('should replace a socket created before the clock was set back', (done) => {
+            server = createServer('tcp', opts => {
+              statsd = createHotShotsClient(Object.assign(opts, {
+                protocol: 'tcp',
+                // eslint-disable-next-line no-empty-function
+                errorHandler() {}
+              }), 'client');
+              const failedSocket = statsd.socket;
+              failedSocket.createdAt = Date.now() + 3600000;
+              failedSocket.emit('error', internalError('ECONNRESET', 'reset'));
+              const current = statsd.socket;
+              statsd.close(() => {
+                statsd = null;
+                assert.notStrictEqual(current, failedSocket, 'the failed socket should be replaced');
+                done();
+              });
+            });
+          });
+
+          [true, false].forEach(hasErrorHandler => {
+            it(`should replace the socket once when one failed send is reported twice, ${hasErrorHandler ? 'with' : 'without'} an errorHandler`, (done) => {
+              server = createServer('tcp', opts => {
+                statsd = createHotShotsClient(Object.assign(opts, {
+                  protocol: 'tcp',
+                  // eslint-disable-next-line no-empty-function
+                  errorHandler: hasErrorHandler ? () => {} : undefined
+                }), 'client');
+                const failedSocket = statsd.socket;
+                const longAgo = Date.now() - 60000;
+                failedSocket.createdAt = longAgo;
+                let replacement = null;
+                const replacementErrors = [];
+                // As net does for a failed write: an 'error' event, then the
+                // write's own callback.
+                failedSocket.send = (buf, callback) => {
+                  const err = Object.assign(new Error('write ECONNRESET'), { code: 'ECONNRESET' });
+                  failedSocket.emit('error', err);
+                  replacement = statsd.socket;
+                  replacement.on('error', error => replacementErrors.push(error.message));
+                  // Past the rate limit, as if the event loop were blocked here.
+                  replacement.createdAt = longAgo;
+                  callback(err);
+                };
+                const originalConsoleError = console.error;
+                // eslint-disable-next-line no-empty-function
+                console.error = () => {};
+                statsd.increment('fails');
+                console.error = originalConsoleError;
+                const current = statsd.socket;
+                statsd.close(() => {
+                  statsd = null;
+                  if (current !== replacement) {
+                    replacement.close();
+                  }
+                  assert.notStrictEqual(replacement, failedSocket, 'the failed socket should be replaced');
+                  assert.strictEqual(current, replacement, 'the healthy replacement should not be replaced');
+                  assert.deepStrictEqual(replacementErrors, [], 'the failure belongs to the socket that made the send');
+                  done();
+                });
+              });
+            });
+          });
+
           it('should open one connection, not one per child, when children with an errorHandler send on a destroyed shared socket', (done) => {
             // A port with nothing listening yet, so the first connect is refused.
             const probe = net.createServer();
@@ -2585,6 +2725,45 @@ describe('#errorHandling', () => {
                   }, 5);
                 }, 5);
               }, 5);
+            });
+          });
+
+          it('should try a failed replacement once when errorHandler sends metrics that overflow the buffer', (done) => {
+            server = createServer('uds_broken', opts => {
+              const errors = [];
+              let armed = false;
+              const client = statsd = createHotShotsClient(Object.assign(opts, {
+                protocol: 'uds',
+                // Two of the handler's metrics do not fit.
+                maxBufferSize: 30,
+                bufferFlushInterval: 60000,
+                errorHandler(error) {
+                  // Capped so that a loop still ends.
+                  if (armed && errors.length < 50) {
+                    errors.push(error.message);
+                    client.increment('from.handler');
+                  }
+                }
+              }), 'client');
+              // The agent has gone: sends fail, and so does connecting again.
+              // Left that way for afterEach, since the server closes itself on a
+              // message, and closing it twice aborts the process.
+              const socket = client.socket;
+              socket.send = (buf, callback) => callback(internalError(badUDSConnectionCode(), 'agent gone'));
+              socket.createdAt = Date.now() - 60000;
+              client.path = '/nonexistent/hot-shots-test.sock';
+              const originalConsoleError = console.error;
+              // eslint-disable-next-line no-empty-function
+              console.error = () => {};
+              client.increment('app.one');
+              armed = true;
+              client.increment('app.metric.number.two');
+              armed = false;
+              console.error = originalConsoleError;
+              // The failed creation, the failed replacement and the failed send.
+              assert.strictEqual(errors.length, 3, `errorHandler should be called three times, saw ${errors.length}`);
+              assert.strictEqual(errors.filter(msg => msg.includes('Could not replace uds connection')).length, 1);
+              done();
             });
           });
 
