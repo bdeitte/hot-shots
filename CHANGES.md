@@ -1,6 +1,10 @@
 CHANGELOG
 =========
 
+## Unreleased
+
+* [@schmod](https://github.com/schmod) Improve CPU and GC performance on the metric send and aggregation hot paths: incremental buffer byte-length tracking in `enqueue()`, precompiled sanitization regexes with a clean-string fast path, lower-allocation tag merging, and faster aggregation context keying
+
 ## 19.1.0 (2026-12-27)
 
 * [@bdeitte](https://github.com/bdeitte) Fix `close()` leaving the socket open when the final flush fails, and a second `close()` on a `uds` socket aborting the process
