@@ -241,6 +241,17 @@ describe('#aggregation', () => {
     assert.deepStrictEqual(statsd.mockBuffer, ['agg.empty:6|c']);
   });
 
+  it('should keep a single empty-string tag distinct from omitted or empty tags', () => {
+    statsd = createHotShotsClient({ mock: true, aggregation: true }, 'client');
+    statsd.increment('agg.emptystr', 1, ['']);
+    statsd.increment('agg.emptystr', 2);
+    statsd.flush();
+    assert.deepStrictEqual(statsd.mockBuffer, [
+      'agg.emptystr:1|c|#',
+      'agg.emptystr:2|c',
+    ]);
+  });
+
   it('should keep sanitized comma-containing tags distinct from multi-tag contexts', () => {
     statsd = createHotShotsClient({ mock: true, aggregation: true }, 'client');
     statsd.increment('agg.comma', 1, ['a:1,b:2']);

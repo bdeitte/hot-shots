@@ -411,6 +411,15 @@ describe('#helpersExtended', () => {
         assert.deepStrictEqual(result, ['version:1.0', 'env:dev', '123', 'null', 'undefined']);
       });
 
+      it('should skip holes in sparse child arrays', () => {
+        const parent = ['env:prod'];
+        const child = ['a:1', 'removed:tag', 'b:2'];
+        delete child[1];
+        const result = helpers.overrideTags(parent, child);
+
+        assert.deepStrictEqual(result, ['env:prod', 'a:1', 'b:2']);
+      });
+
       it('should handle tags with colon as first character', () => {
         const parent = ['normal:tag'];
         const child = [':invalid', 'valid:tag'];
