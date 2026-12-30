@@ -255,9 +255,15 @@ describe('#buffer', () => {
           bufferFlushInterval: 10000,
         }), 'client');
 
-        // Send metrics with multi-byte characters in tags
+        // Send metrics with multi-byte characters in tags across append and overflow
         statsd.increment('metric', 1, { tag: '🎉🎉🎉' });
+        assert.strictEqual(statsd.bufferHolder.length, Buffer.byteLength(statsd.bufferHolder.buffer));
+        statsd.increment('metric', 2, { tag: '日本語' });
+        assert.strictEqual(statsd.bufferHolder.length, Buffer.byteLength(statsd.bufferHolder.buffer));
+        // Trigger overflow with a multibyte metric so the post-overflow length is also verified
+        statsd.increment('metric', 3, { tag: '🎉🎉🎉🎉🎉🎉🎉🎉🎉🎉' });
         const bufferSize = Buffer.byteLength(statsd.bufferHolder.buffer);
+        assert.strictEqual(statsd.bufferHolder.length, bufferSize);
         assert.strictEqual(
           bufferSize <= maxSize,
           true,
