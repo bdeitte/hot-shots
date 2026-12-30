@@ -232,6 +232,26 @@ describe('#aggregation', () => {
     assert.deepStrictEqual(statsd.mockBuffer, ['agg.arrorder:2|g|#a:1,b:2']);
   });
 
+  it('should treat omitted and empty tag collections as one context', () => {
+    statsd = createHotShotsClient({ mock: true, aggregation: true }, 'client');
+    statsd.increment('agg.empty', 1);
+    statsd.increment('agg.empty', 2, []);
+    statsd.increment('agg.empty', 3, {});
+    statsd.flush();
+    assert.deepStrictEqual(statsd.mockBuffer, ['agg.empty:6|c']);
+  });
+
+  it('should keep sanitized comma-containing tags distinct from multi-tag contexts', () => {
+    statsd = createHotShotsClient({ mock: true, aggregation: true }, 'client');
+    statsd.increment('agg.comma', 1, ['a:1,b:2']);
+    statsd.increment('agg.comma', 2, ['a:1', 'b:2']);
+    statsd.flush();
+    assert.deepStrictEqual(statsd.mockBuffer, [
+      'agg.comma:1|c|#a:1_b:2',
+      'agg.comma:2|c|#a:1,b:2',
+    ]);
+  });
+
   it('should treat object tags with equal String() forms as one context', () => {
     statsd = createHotShotsClient({ mock: true, aggregation: true }, 'client');
     statsd.gauge('agg.strform', 1, { a: 1 });
